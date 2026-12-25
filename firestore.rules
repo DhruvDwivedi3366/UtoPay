@@ -1,0 +1,1823 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn();
+    }
+
+    function isOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCurrency(code) {
+      return code in ['INR', 'USD', 'EUR'];
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'distributor', 'retailer', 'user'];
+    }
+
+    function isValidStatus(status) {
+      return status in ['active', 'suspended', 'pending'];
+    }
+
+    function isValidPromoStatus(status) {
+      return status in ['none', 'active', 'deducted'];
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalId(data, key) {
+      return !(key in data) || isValidId(data[key]);
+    }
+
+    function isApproxEqual(a, b) {
+      return (a - b) >= -0.001 && (a - b) <= 0.001;
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && request.auth.token.admin == true;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserWalletShape(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'handle',
+          'currency',
+          'balance',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'handle',
+          'phone',
+          'currency',
+          'balance',
+          'role',
+          'roleSelected',
+          'status',
+          'businessName',
+          'distributorId',
+          'distributorName',
+          'lastTransferId',
+          'roleAssignedAt',
+          'promoBalance',
+          'promoId',
+          'promoStatus',
+          'promoExpiresAtMs',
+          'promoLastCheckedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && isValidOptionalString(data, 'photoURL', 500)
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && isValidOptionalString(data, 'phone', 20)
+        && isValidCurrency(data.currency)
+        && (data.balance is int || data.balance is float)
+        && data.balance >= 0
+        && data.balance <= 10000000
+        && (!( 'role' in data ) || isValidRole(data.role))
+        && (!( 'roleSelected' in data ) || data.roleSelected is bool)
+        && (!( 'status' in data ) || isValidStatus(data.status))
+        && isValidOptionalString(data, 'businessName', 100)
+        && isValidOptionalId(data, 'distributorId')
+        && isValidOptionalString(data, 'distributorName', 80)
+        && isValidOptionalId(data, 'lastTransferId')
+        && (!( 'roleAssignedAt' in data ) || data.roleAssignedAt is timestamp)
+        && (!( 'promoBalance' in data ) || ((data.promoBalance is int || data.promoBalance is float) && data.promoBalance >= 0 && data.promoBalance <= 10000))
+        && isValidOptionalId(data, 'promoId')
+        && (!( 'promoStatus' in data ) || isValidPromoStatus(data.promoStatus))
+        && (!( 'promoExpiresAtMs' in data ) || ((data.promoExpiresAtMs is int || data.promoExpiresAtMs is float) && data.promoExpiresAtMs >= 0))
+        && (!( 'promoLastCheckedAt' in data ) || data.promoLastCheckedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserWallet(data, userId) {
+      return isValidUserWalletShape(data, userId)
+        && data.uid == request.auth.uid
+        && data.email == request.auth.token.email;
+    }
+
+    function isValidWalletDirectoryEntry(data, handleKey) {
+      return data.keys().hasAll([
+          'uid',
+          'handle',
+          'handleKey',
+          'displayName',
+          'initials',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'handle',
+          'handleKey',
+          'displayName',
+          'initials',
+          'photoURL',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && data.handleKey is string
+        && data.handleKey == handleKey
+        && data.handleKey.size() >= 3
+        && data.handleKey.size() <= 80
+        && isValidId(data.handleKey)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 3
+        && isValidOptionalString(data, 'photoURL', 500)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhoneDirectoryEntry(data, phoneKey) {
+      return data.keys().hasAll([
+          'uid',
+          'phoneKey',
+          'phone',
+          'handle',
+          'displayName',
+          'initials',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'phoneKey',
+          'phone',
+          'handle',
+          'displayName',
+          'initials',
+          'photoURL',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.phoneKey is string
+        && data.phoneKey == phoneKey
+        && data.phoneKey.size() >= 7
+        && data.phoneKey.size() <= 16
+        && data.phoneKey.matches('^[0-9]{7,16}$')
+        && data.phone is string
+        && data.phone.size() >= 7
+        && data.phone.size() <= 20
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 3
+        && isValidOptionalString(data, 'photoURL', 500)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTransfer(data, transferId) {
+      return data.keys().hasAll([
+          'transferId',
+          'referenceId',
+          'senderUid',
+          'senderName',
+          'senderHandle',
+          'recipientUid',
+          'recipientName',
+          'recipientHandle',
+          'amount',
+          'type',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'transferId',
+          'referenceId',
+          'senderUid',
+          'senderName',
+          'senderHandle',
+          'recipientUid',
+          'recipientName',
+          'recipientHandle',
+          'amount',
+          'type',
+          'note',
+          'createdAt'
+        ])
+        && data.transferId is string
+        && data.transferId == transferId
+        && data.transferId.size() >= 4
+        && isValidId(data.transferId)
+        && data.referenceId is string
+        && data.referenceId.size() >= 4
+        && data.referenceId.size() <= 64
+        && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.senderUid is string
+        && data.senderUid == request.auth.uid
+        && isValidId(data.senderUid)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 80
+        && data.senderHandle is string
+        && data.senderHandle.size() >= 3
+        && data.senderHandle.size() <= 64
+        && data.recipientUid is string
+        && isValidId(data.recipientUid)
+        && data.recipientUid != data.senderUid
+        && data.recipientName is string
+        && data.recipientName.size() >= 1
+        && data.recipientName.size() <= 80
+        && data.recipientHandle is string
+        && data.recipientHandle.size() >= 3
+        && data.recipientHandle.size() <= 64
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 100000
+        && data.type in ['qr', 'p2p']
+        && isValidOptionalString(data, 'note', 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavedContact(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'initials',
+          'handle',
+          'source',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'initials',
+          'handle',
+          'phone',
+          'recipientUid',
+          'source',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 3
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && isValidOptionalString(data, 'phone', 20)
+        && isValidOptionalId(data, 'recipientUid')
+        && data.source in ['synced', 'recent']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceiptType(t) {
+      return t in [
+        'topup',
+        'transfer_out',
+        'transfer_in',
+        'recharge',
+        'bill',
+        'qr',
+        'travel',
+        'fee',
+        'request_sent',
+        'request_paid',
+        'promo_credit',
+        'promo_deduction',
+        'community_contribute',
+        'community_spend'
+      ];
+    }
+
+    function isValidWalletReceiptShape(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'paymentMethod',
+          'gatewayOrderId',
+          'gatewayPaymentId',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.referenceId is string
+        && data.referenceId.size() >= 4
+        && data.referenceId.size() <= 64
+        && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidReceiptType(data.type)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.counterparty is string
+        && data.counterparty.size() >= 1
+        && data.counterparty.size() <= 120
+        && data.subtitle is string
+        && data.subtitle.size() <= 140
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 1000000
+        && data.direction in ['credit', 'debit', 'info']
+        && data.status in ['Completed', 'Pending', 'Failed', 'Sent', 'Paid']
+        && isValidOptionalString(data, 'paymentMethod', 60)
+        && isValidOptionalString(data, 'gatewayOrderId', 100)
+        && isValidOptionalString(data, 'gatewayPaymentId', 100)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWalletReceipt(data, userId) {
+      return isValidWalletReceiptShape(data, userId)
+        && data.ownerId == request.auth.uid;
+    }
+
+    function isValidPaymentRequest(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'direction',
+          'name',
+          'initials',
+          'handle',
+          'amount',
+          'reason',
+          'status',
+          'reminded',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'direction',
+          'name',
+          'initials',
+          'handle',
+          'amount',
+          'reason',
+          'status',
+          'reminded',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.direction in ['incoming', 'outgoing']
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 3
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 1000000
+        && data.reason is string
+        && data.reason.size() >= 1
+        && data.reason.size() <= 80
+        && data.status in ['pending', 'paid', 'declined']
+        && data.reminded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommissionRecord(data, userId, commissionId) {
+      return data.keys().hasAll([
+          'commissionId',
+          'ownerId',
+          'role',
+          'serviceType',
+          'referenceId',
+          'billerOrService',
+          'transactionAmount',
+          'commissionAmount',
+          'ratePercent',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'commissionId',
+          'ownerId',
+          'role',
+          'serviceType',
+          'referenceId',
+          'billerOrService',
+          'transactionAmount',
+          'commissionAmount',
+          'ratePercent',
+          'createdAt'
+        ])
+        && data.commissionId is string
+        && data.commissionId == commissionId
+        && isValidId(data.commissionId)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.role in ['distributor', 'retailer']
+        && data.serviceType in ['bbps', 'recharge', 'transfer', 'fee']
+        && data.referenceId is string
+        && data.referenceId.size() >= 4
+        && data.referenceId.size() <= 64
+        && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.billerOrService is string
+        && data.billerOrService.size() >= 1
+        && data.billerOrService.size() <= 100
+        && (data.transactionAmount is int || data.transactionAmount is float)
+        && data.transactionAmount > 0
+        && (data.commissionAmount is int || data.commissionAmount is float)
+        && data.commissionAmount >= 0
+        && (data.ratePercent is int || data.ratePercent is float)
+        && data.ratePercent >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDistributorRetailer(data, distributorId, retailerId) {
+      return data.keys().hasAll([
+          'distributorUid',
+          'retailerUid',
+          'retailerName',
+          'handle',
+          'status',
+          'assignedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'distributorUid',
+          'retailerUid',
+          'retailerName',
+          'businessName',
+          'handle',
+          'phone',
+          'status',
+          'assignedAt',
+          'updatedAt'
+        ])
+        && data.distributorUid is string
+        && data.distributorUid == distributorId
+        && isValidId(data.distributorUid)
+        && data.retailerUid is string
+        && data.retailerUid == retailerId
+        && isValidId(data.retailerUid)
+        && data.retailerName is string
+        && data.retailerName.size() >= 1
+        && data.retailerName.size() <= 80
+        && isValidOptionalString(data, 'businessName', 100)
+        && data.handle is string
+        && data.handle.size() >= 3
+        && data.handle.size() <= 64
+        && isValidOptionalString(data, 'phone', 20)
+        && data.status in ['active', 'suspended']
+        && data.assignedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFloatAllocation(data, allocationId) {
+      return data.keys().hasAll([
+          'allocationId',
+          'distributorUid',
+          'distributorName',
+          'retailerUid',
+          'retailerName',
+          'amount',
+          'referenceId',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'allocationId',
+          'distributorUid',
+          'distributorName',
+          'retailerUid',
+          'retailerName',
+          'amount',
+          'referenceId',
+          'status',
+          'note',
+          'createdAt'
+        ])
+        && data.allocationId is string
+        && data.allocationId == allocationId
+        && isValidId(data.allocationId)
+        && data.distributorUid is string
+        && data.distributorUid == request.auth.uid
+        && isValidId(data.distributorUid)
+        && data.distributorName is string
+        && data.distributorName.size() >= 1
+        && data.distributorName.size() <= 80
+        && data.retailerUid is string
+        && isValidId(data.retailerUid)
+        && data.retailerUid != data.distributorUid
+        && data.retailerName is string
+        && data.retailerName.size() >= 1
+        && data.retailerName.size() <= 80
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 1000000
+        && data.referenceId is string
+        && data.referenceId.size() >= 4
+        && data.referenceId.size() <= 64
+        && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.status in ['Completed', 'Failed', 'Pending']
+        && isValidOptionalString(data, 'note', 100)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSystemAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'logId',
+          'actorUid',
+          'actorRole',
+          'actionType',
+          'details',
+          'timestamp'
+        ])
+        && data.keys().hasOnly([
+          'logId',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'actionType',
+          'targetUid',
+          'details',
+          'timestamp'
+        ])
+        && data.logId is string
+        && data.logId == logId
+        && isValidId(data.logId)
+        && data.actorUid is string
+        && data.actorUid == request.auth.uid
+        && isValidId(data.actorUid)
+        && isValidOptionalString(data, 'actorEmail', 160)
+        && data.actorRole in ['admin', 'distributor', 'retailer', 'user', 'system']
+        && data.actionType is string
+        && data.actionType.size() >= 1
+        && data.actionType.size() <= 64
+        && isValidOptionalString(data, 'targetUid', 128)
+        && data.details is string
+        && data.details.size() >= 1
+        && data.details.size() <= 500
+        && data.timestamp is timestamp;
+    }
+
+    function isValidCommunityPocket(data, pocketId) {
+      return data.keys().hasAll([
+          'pocketId',
+          'name',
+          'inviteCode',
+          'creatorUid',
+          'creatorName',
+          'balance',
+          'totalContributed',
+          'totalSpent',
+          'memberUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'pocketId',
+          'name',
+          'description',
+          'inviteCode',
+          'creatorUid',
+          'creatorName',
+          'balance',
+          'totalContributed',
+          'totalSpent',
+          'memberUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.pocketId is string
+        && data.pocketId == pocketId
+        && data.pocketId.size() >= 4
+        && isValidId(data.pocketId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && isValidOptionalString(data, 'description', 140)
+        && data.inviteCode is string
+        && data.inviteCode.size() >= 4
+        && data.inviteCode.size() <= 24
+        && isValidId(data.inviteCode)
+        && data.creatorUid is string
+        && isValidId(data.creatorUid)
+        && data.creatorName is string
+        && data.creatorName.size() >= 1
+        && data.creatorName.size() <= 80
+        && (data.balance is int || data.balance is float)
+        && data.balance >= 0
+        && data.balance <= 10000000
+        && (data.totalContributed is int || data.totalContributed is float)
+        && data.totalContributed >= 0
+        && data.totalContributed <= 100000000
+        && (data.totalSpent is int || data.totalSpent is float)
+        && data.totalSpent >= 0
+        && data.totalSpent <= 100000000
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 25
+        && data.memberUids[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityPocketInvite(data, inviteCode) {
+      return data.keys().hasAll([
+          'inviteCode',
+          'pocketId',
+          'pocketName',
+          'creatorUid',
+          'creatorName',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteCode',
+          'pocketId',
+          'pocketName',
+          'creatorUid',
+          'creatorName',
+          'createdAt'
+        ])
+        && data.inviteCode is string
+        && data.inviteCode == inviteCode
+        && data.inviteCode.size() >= 4
+        && data.inviteCode.size() <= 24
+        && isValidId(data.inviteCode)
+        && data.pocketId is string
+        && data.pocketId.size() >= 4
+        && isValidId(data.pocketId)
+        && data.pocketName is string
+        && data.pocketName.size() >= 1
+        && data.pocketName.size() <= 60
+        && data.creatorUid is string
+        && isValidId(data.creatorUid)
+        && data.creatorName is string
+        && data.creatorName.size() >= 1
+        && data.creatorName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCommunityPocketMember(data, pocketId, memberId) {
+      return data.keys().hasAll([
+          'pocketId',
+          'uid',
+          'displayName',
+          'initials',
+          'role',
+          'contributedTotal',
+          'spentTotal',
+          'joinedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'pocketId',
+          'uid',
+          'displayName',
+          'initials',
+          'role',
+          'contributedTotal',
+          'spentTotal',
+          'joinedAt',
+          'updatedAt'
+        ])
+        && data.pocketId is string
+        && data.pocketId == pocketId
+        && data.pocketId.size() >= 4
+        && isValidId(data.pocketId)
+        && data.uid is string
+        && data.uid == memberId
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.initials is string
+        && data.initials.size() >= 1
+        && data.initials.size() <= 3
+        && data.role in ['owner', 'member']
+        && (data.contributedTotal is int || data.contributedTotal is float)
+        && data.contributedTotal >= 0
+        && data.contributedTotal <= 10000000
+        && (data.spentTotal is int || data.spentTotal is float)
+        && data.spentTotal >= 0
+        && data.spentTotal <= 10000000
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityPocketEntry(data, pocketId, entryId) {
+      return data.keys().hasAll([
+          'entryId',
+          'pocketId',
+          'actorUid',
+          'actorName',
+          'actorInitials',
+          'type',
+          'amount',
+          'purpose',
+          'balanceAfter',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'entryId',
+          'pocketId',
+          'actorUid',
+          'actorName',
+          'actorInitials',
+          'type',
+          'amount',
+          'purpose',
+          'balanceAfter',
+          'createdAt'
+        ])
+        && data.entryId is string
+        && data.entryId == entryId
+        && data.entryId.size() >= 4
+        && isValidId(data.entryId)
+        && data.pocketId is string
+        && data.pocketId == pocketId
+        && data.pocketId.size() >= 4
+        && isValidId(data.pocketId)
+        && data.actorUid is string
+        && isValidId(data.actorUid)
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 80
+        && data.actorInitials is string
+        && data.actorInitials.size() >= 1
+        && data.actorInitials.size() <= 3
+        && data.type in ['contribute', 'spend']
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 1000000
+        && data.purpose is string
+        && data.purpose.size() >= 1
+        && data.purpose.size() <= 100
+        && (data.balanceAfter is int || data.balanceAfter is float)
+        && data.balanceAfter >= 0
+        && data.balanceAfter <= 10000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSavedItem(data, userId, itemId) {
+      return data.keys().hasAll([
+          'itemId',
+          'ownerId',
+          'title',
+          'category',
+          'target',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId',
+          'ownerId',
+          'title',
+          'category',
+          'target',
+          'subtitle',
+          'amount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.itemId is string
+        && data.itemId == itemId
+        && data.itemId.size() >= 4
+        && isValidId(data.itemId)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.category in ['payee', 'biller', 'recharge', 'shortcut']
+        && data.target is string
+        && data.target.size() >= 1
+        && data.target.size() <= 100
+        && isValidOptionalString(data, 'subtitle', 120)
+        && (!('amount' in data) || ((data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppFeedback(data, userId, feedbackId) {
+      return data.keys().hasAll([
+          'feedbackId',
+          'ownerId',
+          'rating',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'feedbackId',
+          'ownerId',
+          'rating',
+          'comment',
+          'createdAt'
+        ])
+        && data.feedbackId is string
+        && data.feedbackId == feedbackId
+        && data.feedbackId.size() >= 4
+        && isValidId(data.feedbackId)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && (data.rating is int || data.rating is float)
+        && data.rating >= 1
+        && data.rating <= 5
+        && isValidOptionalString(data, 'comment', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBaseTransactionFields(data, transactionId) {
+      return data.transactionId is string
+        && data.transactionId == transactionId
+        && data.transactionId.size() >= 4
+        && isValidId(data.transactionId)
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.referenceId is string
+        && data.referenceId.size() >= 4
+        && data.referenceId.size() <= 64
+        && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.counterparty is string
+        && data.counterparty.size() >= 1
+        && data.counterparty.size() <= 120
+        && data.subtitle is string
+        && data.subtitle.size() <= 140
+        && (data.amount is int || data.amount is float)
+        && data.amount > 0
+        && data.amount <= 10000000
+        && data.direction in ['credit', 'debit', 'info']
+        && data.status in ['Completed', 'Pending', 'Failed', 'Sent', 'Paid']
+        && isValidOptionalString(data, 'paymentMethod', 60)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRentalTransaction(data, transactionId) {
+      return data.keys().hasAll([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'propertyName',
+          'tenantName',
+          'leasePeriod',
+          'paymentMethod',
+          'createdAt'
+        ])
+        && isValidBaseTransactionFields(data, transactionId)
+        && data.type == 'rental'
+        && isValidOptionalString(data, 'propertyName', 120)
+        && isValidOptionalString(data, 'tenantName', 100)
+        && isValidOptionalString(data, 'leasePeriod', 60);
+    }
+
+    function isValidWalletTransaction(data, transactionId) {
+      return data.keys().hasAll([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'paymentMethod',
+          'gatewayOrderId',
+          'gatewayPaymentId',
+          'createdAt'
+        ])
+        && isValidBaseTransactionFields(data, transactionId)
+        && data.type in [
+          'topup',
+          'transfer_out',
+          'transfer_in',
+          'qr',
+          'travel',
+          'fee',
+          'request_sent',
+          'request_paid',
+          'promo_credit',
+          'promo_deduction',
+          'community_contribute',
+          'community_spend'
+        ]
+        && isValidOptionalString(data, 'gatewayOrderId', 100)
+        && isValidOptionalString(data, 'gatewayPaymentId', 100);
+    }
+
+    function isValidMobileRecharge(data, transactionId) {
+      return data.keys().hasAll([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'mobileNumber',
+          'operator',
+          'circle',
+          'planLabel',
+          'paymentMethod',
+          'gatewayOrderId',
+          'gatewayPaymentId',
+          'createdAt'
+        ])
+        && isValidBaseTransactionFields(data, transactionId)
+        && data.type == 'recharge'
+        && isValidOptionalString(data, 'mobileNumber', 24)
+        && isValidOptionalString(data, 'operator', 60)
+        && isValidOptionalString(data, 'circle', 60)
+        && isValidOptionalString(data, 'planLabel', 100)
+        && isValidOptionalString(data, 'gatewayOrderId', 100)
+        && isValidOptionalString(data, 'gatewayPaymentId', 100);
+    }
+
+    function isValidBillPayment(data, transactionId) {
+      return data.keys().hasAll([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'transactionId',
+          'ownerId',
+          'referenceId',
+          'type',
+          'title',
+          'counterparty',
+          'subtitle',
+          'amount',
+          'direction',
+          'status',
+          'billerName',
+          'billerId',
+          'consumerId',
+          'billNumber',
+          'paymentMethod',
+          'gatewayOrderId',
+          'gatewayPaymentId',
+          'createdAt'
+        ])
+        && isValidBaseTransactionFields(data, transactionId)
+        && data.type == 'bill'
+        && isValidOptionalString(data, 'billerName', 100)
+        && isValidOptionalString(data, 'billerId', 64)
+        && isValidOptionalString(data, 'consumerId', 64)
+        && isValidOptionalString(data, 'billNumber', 64)
+        && isValidOptionalString(data, 'gatewayOrderId', 100)
+        && isValidOptionalString(data, 'gatewayPaymentId', 100);
+    }
+
+    function isValidUserSecurityPin(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pinSalt',
+          'pinHash',
+          'pinLength',
+          'iterations',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pinSalt',
+          'pinHash',
+          'pinLength',
+          'iterations',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.pinSalt is string
+        && data.pinSalt.size() == 32
+        && data.pinSalt.matches('^[a-f0-9]{32}$')
+        && data.pinHash is string
+        && data.pinHash.size() == 64
+        && data.pinHash.matches('^[a-f0-9]{64}$')
+        && data.pinLength is int
+        && data.pinLength in [4, 6]
+        && data.iterations is int
+        && data.iterations == 100000
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: Non-PII Public Wallet Directory ---
+    match /walletDirectory/{handleKey} {
+      allow get: if isValidId(handleKey) && isEmailVerified();
+      allow list: if false;
+
+      allow create: if isValidId(handleKey)
+        && isEmailVerified()
+        && isValidWalletDirectoryEntry(incoming(), handleKey)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(handleKey)
+        && isEmailVerified()
+        && isValidWalletDirectoryEntry(incoming(), handleKey)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().handleKey == existing().handleKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'displayName', 'initials', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: Non-PII Phone-to-UID Directory (exact get only, no list) ---
+    match /phoneDirectory/{phoneKey} {
+      allow get: if isValidId(phoneKey) && isEmailVerified();
+      allow list: if false;
+
+      allow create: if isValidId(phoneKey)
+        && isEmailVerified()
+        && isValidPhoneDirectoryEntry(incoming(), phoneKey)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(phoneKey)
+        && isEmailVerified()
+        && isValidPhoneDirectoryEntry(incoming(), phoneKey)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().phoneKey == existing().phoneKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'handle', 'displayName', 'initials', 'photoURL', 'updatedAt']);
+
+      allow delete: if isValidId(phoneKey)
+        && isEmailVerified()
+        && resource.data.uid == request.auth.uid;
+    }
+
+    // --- Collection: Immutable Atomic Wallet Transfers ---
+    match /walletTransfers/{transferId} {
+      allow get: if isValidId(transferId)
+        && isEmailVerified()
+        && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow list: if false;
+
+      allow create: if isValidId(transferId)
+        && isEmailVerified()
+        && isValidWalletTransfer(incoming(), transferId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().senderUid))
+        && exists(/databases/$(database)/documents/users/$(incoming().recipientUid))
+        && getAfter(/databases/$(database)/documents/users/$(incoming().senderUid)).data.lastTransferId == transferId
+        && getAfter(/databases/$(database)/documents/users/$(incoming().recipientUid)).data.lastTransferId == transferId;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: Float Allocations (Distributor to Retailer) ---
+    match /floatAllocations/{allocationId} {
+      allow get: if isValidId(allocationId)
+        && isEmailVerified()
+        && (resource.data.distributorUid == request.auth.uid || resource.data.retailerUid == request.auth.uid || isAdmin());
+      allow list: if isEmailVerified() && (
+        resource.data.distributorUid == request.auth.uid ||
+        resource.data.retailerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(allocationId)
+        && isEmailVerified()
+        && isValidFloatAllocation(incoming(), allocationId)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: System Audit Logs ---
+    match /systemAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isEmailVerified() && (isAdmin() || resource.data.actorUid == request.auth.uid);
+      allow list: if isEmailVerified() && (isAdmin() || resource.data.actorUid == request.auth.uid);
+
+      allow create: if isValidId(logId)
+        && isEmailVerified()
+        && isValidSystemAuditLog(incoming(), logId)
+        && incoming().timestamp == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: Distributor Downline Network ---
+    match /distributors/{distributorId}/retailers/{retailerId} {
+      allow get: if isValidId(distributorId)
+        && isValidId(retailerId)
+        && isEmailVerified()
+        && (distributorId == request.auth.uid || retailerId == request.auth.uid || isAdmin());
+
+      allow list: if isEmailVerified() && (distributorId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(distributorId)
+        && isValidId(retailerId)
+        && isEmailVerified()
+        && (distributorId == request.auth.uid || isAdmin())
+        && isValidDistributorRetailer(incoming(), distributorId, retailerId)
+        && incoming().assignedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(distributorId)
+        && isValidId(retailerId)
+        && isEmailVerified()
+        && (distributorId == request.auth.uid || isAdmin())
+        && isValidDistributorRetailer(incoming(), distributorId, retailerId)
+        && incoming().distributorUid == existing().distributorUid
+        && incoming().retailerUid == existing().retailerUid
+        && incoming().assignedAt == existing().assignedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['retailerName', 'businessName', 'handle', 'phone', 'status', 'updatedAt']);
+
+      allow delete: if isValidId(distributorId)
+        && isValidId(retailerId)
+        && isEmailVerified()
+        && (distributorId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: User Wallets (Owner-only PII, RBAC Role Updates, Atomic Credits) ---
+    match /users/{userId} {
+      // PII isolation: owner or platform admin can read
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      // Admin can list users for management
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserWallet(incoming(), userId)
+        && incoming().balance == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidUserWalletShape(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().handle == existing().handle
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner updates display preferences / business name / phone
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'displayName', 'photoURL', 'businessName', 'phone', 'updatedAt'])
+          )
+          ||
+          // Action 2: Owner updates wallet balance (top-up, bill, recharge, travel, fee)
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt'])
+            && incoming().balance >= 0
+            && incoming().balance <= 10000000
+          )
+          ||
+          // Action 3: Owner debits wallet in an atomic P2P or personal QR transfer
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt', 'lastTransferId'])
+            && ('lastTransferId' in incoming())
+            && isValidId(incoming().lastTransferId)
+            && (!('lastTransferId' in existing()) || incoming().lastTransferId != existing().lastTransferId)
+            && !exists(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId))
+            && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.senderUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.recipientUid != request.auth.uid
+            && incoming().balance >= 0
+            && incoming().balance < existing().balance
+            && isApproxEqual(
+              incoming().balance,
+              existing().balance - getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.amount
+            )
+          )
+          ||
+          // Action 4: Another verified user credits this wallet atomically via QR / P2P transfer
+          (
+            isEmailVerified()
+            && request.auth.uid != userId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt', 'lastTransferId'])
+            && ('lastTransferId' in incoming())
+            && isValidId(incoming().lastTransferId)
+            && (!('lastTransferId' in existing()) || incoming().lastTransferId != existing().lastTransferId)
+            && !exists(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId))
+            && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.senderUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.recipientUid == userId
+            && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.amount > 0
+            && isApproxEqual(
+              incoming().balance,
+              existing().balance + getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.amount
+            )
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastTransferId == incoming().lastTransferId
+            && isApproxEqual(
+              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance,
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance - getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().lastTransferId)).data.amount
+            )
+          )
+          ||
+          // Action 5: Role selection at login
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'roleSelected', 'businessName', 'roleAssignedAt', 'updatedAt'])
+            && ('role' in incoming())
+            && isValidRole(incoming().role)
+          )
+          ||
+          // Action 6: Admin management of user role, status, and distributor assignment
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'roleSelected', 'status', 'businessName', 'distributorId', 'distributorName', 'roleAssignedAt', 'updatedAt'])
+          )
+          ||
+          // Action 7: Owner applies or reconciles promotional bonus credit (grant, expiry deduction, or post-transaction deduction)
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'promoBalance', 'promoId', 'promoStatus', 'promoExpiresAtMs', 'promoLastCheckedAt', 'updatedAt'])
+            && incoming().balance >= 0
+            && incoming().balance <= 10000000
+          )
+        );
+
+      allow delete: if false;
+
+      // Subcollection: Simplified Receipts (Master Gate on parent /users/{userId})
+      match /receipts/{receiptId} {
+        allow get: if isValidId(userId)
+          && isValidId(receiptId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(receiptId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Branch 1: Owner creates their own receipt
+            (
+              isOwner(userId)
+              && isValidWalletReceipt(incoming(), userId)
+            )
+            ||
+            // Branch 2: Sender writes atomic incoming credit receipt for recipient
+            (
+              isEmailVerified()
+              && request.auth.uid != userId
+              && isValidWalletReceiptShape(incoming(), userId)
+              && incoming().type == 'transfer_in'
+              && incoming().direction == 'credit'
+              && incoming().status == 'Completed'
+              && ('gatewayOrderId' in incoming())
+              && isValidId(incoming().gatewayOrderId)
+              && !exists(/databases/$(database)/documents/walletTransfers/$(incoming().gatewayOrderId))
+              && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().gatewayOrderId)).data.senderUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().gatewayOrderId)).data.recipientUid == userId
+              && getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().gatewayOrderId)).data.referenceId == incoming().referenceId
+              && isApproxEqual(
+                incoming().amount,
+                getAfter(/databases/$(database)/documents/walletTransfers/$(incoming().gatewayOrderId)).data.amount
+              )
+            )
+          );
+
+        allow update: if isValidId(userId)
+          && isValidId(receiptId)
+          && isOwner(userId)
+          && isValidWalletReceipt(incoming(), userId)
+          && existing().status == 'Pending'
+          && incoming().status in ['Completed', 'Failed']
+          && incoming().ownerId == existing().ownerId
+          && incoming().referenceId == existing().referenceId
+          && incoming().type == existing().type
+          && incoming().amount == existing().amount
+          && incoming().direction == existing().direction
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subtitle', 'gatewayPaymentId']);
+
+        allow delete: if false;
+      }
+
+      // Subcollection: Commission Records (Retailer or Distributor commission earnings)
+      match /commissions/{commissionId} {
+        allow get: if isValidId(userId)
+          && isValidId(commissionId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(commissionId)
+          && (isOwner(userId) || isAdmin())
+          && isValidCommissionRecord(incoming(), userId, commissionId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update, delete: if false;
+      }
+
+      // Subcollection: Saved Synced & Recent Contacts (strictly owner-only)
+      match /contacts/{contactId} {
+        allow get: if isValidId(userId)
+          && isValidId(contactId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(contactId)
+          && isOwner(userId)
+          && isValidSavedContact(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(contactId)
+          && isOwner(userId)
+          && isValidSavedContact(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'initials', 'handle', 'phone', 'recipientUid', 'source', 'updatedAt']);
+
+        allow delete: if isValidId(userId)
+          && isValidId(contactId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // Subcollection: Payment Requests (Master Gate on parent /users/{userId})
+      match /requests/{requestId} {
+        allow get: if isValidId(userId)
+          && isValidId(requestId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(requestId)
+          && isOwner(userId)
+          && isValidPaymentRequest(incoming(), userId)
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(requestId)
+          && isOwner(userId)
+          && isValidPaymentRequest(incoming(), userId)
+          && existing().status == 'pending'
+          && incoming().ownerId == existing().ownerId
+          && incoming().direction == existing().direction
+          && incoming().amount == existing().amount
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().status in ['paid', 'declined']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+            ||
+            (
+              incoming().reminded == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['reminded', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Subcollection: Saved Items (Bookmarked payees, billers, recharges, shortcuts)
+      match /savedItems/{itemId} {
+        allow get: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidSavedItem(incoming(), userId, itemId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidSavedItem(incoming(), userId, itemId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().itemId == existing().itemId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'target', 'subtitle', 'amount', 'updatedAt']);
+
+        allow delete: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      // Subcollection: User App Feedback (1-5 star ratings & comments)
+      match /feedback/{feedbackId} {
+        allow get: if isValidId(userId)
+          && isValidId(feedbackId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin();
+
+        allow create: if isValidId(userId)
+          && isValidId(feedbackId)
+          && isOwner(userId)
+          && isValidAppFeedback(incoming(), userId, feedbackId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update, delete: if false;
+      }
+
+      // Subcollection: Owner-only Transaction PIN Hash
+      match /security/{docId} {
+        allow get: if isValidId(userId)
+          && docId == 'pin'
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && docId == 'pin'
+          && isOwner(userId)
+          && isValidUserSecurityPin(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && docId == 'pin'
+          && isOwner(userId)
+          && isValidUserSecurityPin(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['pinSalt', 'pinHash', 'pinLength', 'iterations', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // --- Collection: Community Pocket Invite Code Lookup (No PII) ---
+    match /communityPocketInvites/{inviteCode} {
+      allow get: if isValidId(inviteCode) && isEmailVerified();
+      allow list: if false;
+
+      allow create: if isValidId(inviteCode)
+        && isEmailVerified()
+        && isValidCommunityPocketInvite(incoming(), inviteCode)
+        && incoming().creatorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: Community Pockets (Shared Collective Wallets) ---
+    match /communityPockets/{pocketId} {
+      allow get: if isValidId(pocketId) && isEmailVerified();
+      allow list: if isEmailVerified() && (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isValidId(pocketId)
+        && isEmailVerified()
+        && isValidCommunityPocket(incoming(), pocketId)
+        && incoming().creatorUid == request.auth.uid
+        && incoming().balance == 0
+        && incoming().totalContributed == 0
+        && incoming().totalSpent == 0
+        && incoming().memberUids.size() == 1
+        && incoming().memberUids[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(pocketId)
+        && isEmailVerified()
+        && isValidCommunityPocket(incoming(), pocketId)
+        && incoming().pocketId == existing().pocketId
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().creatorName == existing().creatorName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Verified user joins via invite code
+          (
+            !(request.auth.uid in existing().memberUids)
+            && (request.auth.uid in incoming().memberUids)
+            && incoming().memberUids.size() == existing().memberUids.size() + 1
+            && incoming().memberUids.size() <= 25
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/communityPockets/$(pocketId)/members/$(request.auth.uid))
+          )
+          ||
+          // Action 2: Member contributes funds to the collective pocket balance
+          (
+            (request.auth.uid in existing().memberUids)
+            && incoming().balance > existing().balance
+            && incoming().totalContributed > existing().totalContributed
+            && isApproxEqual(incoming().balance - existing().balance, incoming().totalContributed - existing().totalContributed)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalContributed', 'updatedAt'])
+          )
+          ||
+          // Action 3: Member spends from the collective pocket balance
+          (
+            (request.auth.uid in existing().memberUids)
+            && incoming().balance >= 0
+            && incoming().balance < existing().balance
+            && incoming().totalSpent > existing().totalSpent
+            && isApproxEqual(existing().balance - incoming().balance, incoming().totalSpent - existing().totalSpent)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalSpent', 'updatedAt'])
+          )
+          ||
+          // Action 4: Creator updates pocket name or description
+          (
+            existing().creatorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // Subcollection: Community Pocket Members (Master Gate on parent pocket)
+      match /members/{memberId} {
+        allow get, list: if isEmailVerified()
+          && exists(/databases/$(database)/documents/communityPockets/$(pocketId))
+          && (request.auth.uid in get(/databases/$(database)/documents/communityPockets/$(pocketId)).data.memberUids);
+
+        allow create: if isValidId(pocketId)
+          && isValidId(memberId)
+          && isEmailVerified()
+          && memberId == request.auth.uid
+          && isValidCommunityPocketMember(incoming(), pocketId, memberId)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/communityPockets/$(pocketId))
+          && (request.auth.uid in getAfter(/databases/$(database)/documents/communityPockets/$(pocketId)).data.memberUids);
+
+        allow update: if isValidId(pocketId)
+          && isValidId(memberId)
+          && isEmailVerified()
+          && memberId == request.auth.uid
+          && isValidCommunityPocketMember(incoming(), pocketId, memberId)
+          && incoming().pocketId == existing().pocketId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/communityPockets/$(pocketId))
+          && (request.auth.uid in get(/databases/$(database)/documents/communityPockets/$(pocketId)).data.memberUids)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'initials', 'contributedTotal', 'spentTotal', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // Subcollection: Community Pocket Activity Ledger (Immutable)
+      match /entries/{entryId} {
+        allow get, list: if isEmailVerified()
+          && exists(/databases/$(database)/documents/communityPockets/$(pocketId))
+          && (request.auth.uid in get(/databases/$(database)/documents/communityPockets/$(pocketId)).data.memberUids);
+
+        allow create: if isValidId(pocketId)
+          && isValidId(entryId)
+          && isEmailVerified()
+          && isValidCommunityPocketEntry(incoming(), pocketId, entryId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/communityPockets/$(pocketId))
+          && (request.auth.uid in get(/databases/$(database)/documents/communityPockets/$(pocketId)).data.memberUids);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Collection: rental_transactions (STRICTLY Admin-Only) ---
+    match /rental_transactions/{transactionId} {
+      allow get: if isValidId(transactionId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(transactionId)
+        && isAdmin()
+        && isValidRentalTransaction(incoming(), transactionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: wallet_transactions (All 4 roles; owner or admin) ---
+    match /wallet_transactions/{transactionId} {
+      allow get: if isValidId(transactionId)
+        && isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(transactionId)
+        && isEmailVerified()
+        && isValidWalletTransaction(incoming(), transactionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(transactionId)
+        && isEmailVerified()
+        && existing().ownerId == request.auth.uid
+        && isValidWalletTransaction(incoming(), transactionId)
+        && existing().status == 'Pending'
+        && incoming().status in ['Completed', 'Failed']
+        && incoming().ownerId == existing().ownerId
+        && incoming().transactionId == existing().transactionId
+        && incoming().referenceId == existing().referenceId
+        && incoming().type == existing().type
+        && incoming().amount == existing().amount
+        && incoming().direction == existing().direction
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subtitle', 'gatewayPaymentId']);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: mobile_recharges (All 4 roles; owner or admin) ---
+    match /mobile_recharges/{transactionId} {
+      allow get: if isValidId(transactionId)
+        && isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(transactionId)
+        && isEmailVerified()
+        && isValidMobileRecharge(incoming(), transactionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: bill_payments (All 4 roles; owner or admin) ---
+    match /bill_payments/{transactionId} {
+      allow get: if isValidId(transactionId)
+        && isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow list: if isEmailVerified()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(transactionId)
+        && isEmailVerified()
+        && isValidBillPayment(incoming(), transactionId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

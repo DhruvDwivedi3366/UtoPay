@@ -1,0 +1,1394 @@
+{
+  "entities": {
+    "UserWallet": {
+      "title": "UserWallet",
+      "description": "Authenticated user profile and U2Pay closed-loop wallet balance with role-based access attributes.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the wallet owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name from Google profile."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified Google account email (owner-only PII)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional Google avatar URL."
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "description": "Unique U2Pay wallet handle derived from user account."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "User phone number in canonical E.164 format for P2P lookup."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR", "USD", "EUR"],
+          "description": "Display currency preference."
+        },
+        "balance": {
+          "type": "number",
+          "description": "Current U2Pay wallet balance (non-negative)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "distributor", "retailer", "user"],
+          "description": "Role-based access tier for platform security."
+        },
+        "roleSelected": {
+          "type": "boolean",
+          "description": "True once user has completed role selection at login."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended", "pending"],
+          "description": "Operational account status."
+        },
+        "businessName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Store, agency, or enterprise business trade name."
+        },
+        "distributorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent distributor UID for retailer hierarchy."
+        },
+        "distributorName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of assigned distributor."
+        },
+        "lastTransferId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference to the latest atomic peer-to-peer or personal QR transfer ID."
+        },
+        "roleAssignedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when current role was assigned."
+        },
+        "promoBalance": {
+          "type": "number",
+          "description": "Active promotional bonus credit currently included in gross wallet balance."
+        },
+        "promoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the active or most recent promotional credit grant."
+        },
+        "promoStatus": {
+          "type": "string",
+          "enum": ["none", "active", "deducted"],
+          "description": "Lifecycle status of promotional credit on this wallet."
+        },
+        "promoExpiresAtMs": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp after which promotional credit expires and is deducted."
+        },
+        "promoLastCheckedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent periodic promotional wallet audit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when wallet was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last wallet update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "handle",
+        "currency",
+        "balance",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DistributorRetailer": {
+      "title": "DistributorRetailer",
+      "description": "Mapping record linking a retailer to a parent distributor for float distribution and downline management.",
+      "type": "object",
+      "properties": {
+        "distributorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "retailerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "retailerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "businessName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "assignedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "distributorUid",
+        "retailerUid",
+        "retailerName",
+        "handle",
+        "status",
+        "assignedAt",
+        "updatedAt"
+      ]
+    },
+    "FloatAllocation": {
+      "title": "FloatAllocation",
+      "description": "Direct float transfer from distributor wallet to retailer wallet balance for customer point-of-sale services.",
+      "type": "object",
+      "properties": {
+        "allocationId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "distributorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "distributorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "retailerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "retailerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "amount": {
+          "type": "number"
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Completed", "Failed", "Pending"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "allocationId",
+        "distributorUid",
+        "distributorName",
+        "retailerUid",
+        "retailerName",
+        "amount",
+        "referenceId",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CommissionRecord": {
+      "title": "CommissionRecord",
+      "description": "Transaction commission ledger item earned by retailers on utility/recharge sales or distributors on downline volume.",
+      "type": "object",
+      "properties": {
+        "commissionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["distributor", "retailer"]
+        },
+        "serviceType": {
+          "type": "string",
+          "enum": ["bbps", "recharge", "transfer", "fee"]
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "billerOrService": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "transactionAmount": {
+          "type": "number"
+        },
+        "commissionAmount": {
+          "type": "number"
+        },
+        "ratePercent": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "commissionId",
+        "ownerId",
+        "role",
+        "serviceType",
+        "referenceId",
+        "billerOrService",
+        "transactionAmount",
+        "commissionAmount",
+        "ratePercent",
+        "createdAt"
+      ]
+    },
+    "SystemAuditLog": {
+      "title": "SystemAuditLog",
+      "description": "Immutable administrative audit event logging role updates, float distributions, and system configurations.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "distributor", "retailer", "user", "system"]
+        },
+        "actionType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "targetUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "details": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "actorUid",
+        "actorRole",
+        "actionType",
+        "details",
+        "timestamp"
+      ]
+    },
+    "WalletDirectoryEntry": {
+      "title": "WalletDirectoryEntry",
+      "description": "Non-PII public lookup record keyed by sanitized wallet handle for QR and P2P discovery.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "handleKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "handle",
+        "handleKey",
+        "displayName",
+        "initials",
+        "updatedAt"
+      ]
+    },
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Non-PII public lookup record keyed by canonical numeric phone key for P2P user ID resolution.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 16,
+          "pattern": "^[0-9]{7,16}$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 20
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "phoneKey",
+        "phone",
+        "handle",
+        "displayName",
+        "initials",
+        "updatedAt"
+      ]
+    },
+    "WalletTransfer": {
+      "title": "WalletTransfer",
+      "description": "Immutable atomic wallet-to-wallet transfer record linking sender debit and recipient credit.",
+      "type": "object",
+      "properties": {
+        "transferId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "recipientHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["qr", "p2p"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "transferId",
+        "referenceId",
+        "senderUid",
+        "senderName",
+        "senderHandle",
+        "recipientUid",
+        "recipientName",
+        "recipientHandle",
+        "amount",
+        "type",
+        "createdAt"
+      ]
+    },
+    "SavedContact": {
+      "title": "SavedContact",
+      "description": "User-synced or recent real contact record saved under the owner's wallet.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["synced", "recent"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "initials",
+        "handle",
+        "source",
+        "updatedAt"
+      ]
+    },
+    "WalletReceipt": {
+      "title": "WalletReceipt",
+      "description": "Simplified receipt record for wallet actions including UPI gateway top-ups and QR transfers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this receipt."
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique U2Pay receipt reference ID."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "topup",
+            "transfer_out",
+            "transfer_in",
+            "recharge",
+            "bill",
+            "qr",
+            "travel",
+            "fee",
+            "request_sent",
+            "request_paid",
+            "promo_credit",
+            "promo_deduction",
+            "community_contribute",
+            "community_spend"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "counterparty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "amount": {
+          "type": "number"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["credit", "debit", "info"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "gatewayOrderId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "gatewayPaymentId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "referenceId",
+        "type",
+        "title",
+        "counterparty",
+        "subtitle",
+        "amount",
+        "direction",
+        "status",
+        "createdAt"
+      ]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "User-scoped incoming or outgoing U2Pay wallet payment request.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["incoming", "outgoing"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "paid", "declined"]
+        },
+        "reminded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "direction",
+        "name",
+        "initials",
+        "handle",
+        "amount",
+        "reason",
+        "status",
+        "reminded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityPocket": {
+      "title": "CommunityPocket",
+      "description": "Shared multi-member wallet allowing contributors to pool funds, track contributions, and spend from a collective balance.",
+      "type": "object",
+      "properties": {
+        "pocketId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "balance": {
+          "type": "number"
+        },
+        "totalContributed": {
+          "type": "number"
+        },
+        "totalSpent": {
+          "type": "number"
+        },
+        "memberUids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pocketId",
+        "name",
+        "inviteCode",
+        "creatorUid",
+        "creatorName",
+        "balance",
+        "totalContributed",
+        "totalSpent",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityPocketInvite": {
+      "title": "CommunityPocketInvite",
+      "description": "Non-PII invite code lookup mapping a short invite code to a CommunityPocket ID.",
+      "type": "object",
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pocketId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pocketName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "creatorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteCode",
+        "pocketId",
+        "pocketName",
+        "creatorUid",
+        "creatorName",
+        "createdAt"
+      ]
+    },
+    "CommunityPocketMember": {
+      "title": "CommunityPocketMember",
+      "description": "Per-member contribution and spending summary inside a shared CommunityPocket.",
+      "type": "object",
+      "properties": {
+        "pocketId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"]
+        },
+        "contributedTotal": {
+          "type": "number"
+        },
+        "spentTotal": {
+          "type": "number"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pocketId",
+        "uid",
+        "displayName",
+        "initials",
+        "role",
+        "contributedTotal",
+        "spentTotal",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityPocketEntry": {
+      "title": "CommunityPocketEntry",
+      "description": "Immutable contribution or spending activity entry in a CommunityPocket ledger.",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pocketId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "actorInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3
+        },
+        "type": {
+          "type": "string",
+          "enum": ["contribute", "spend"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "balanceAfter": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "entryId",
+        "pocketId",
+        "actorUid",
+        "actorName",
+        "actorInitials",
+        "type",
+        "amount",
+        "purpose",
+        "balanceAfter",
+        "createdAt"
+      ]
+    },
+    "SavedItem": {
+      "title": "SavedItem",
+      "description": "User-bookmarked quick payee, biller, recharge, or shortcut item.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["payee", "biller", "recharge", "shortcut"]
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "itemId",
+        "ownerId",
+        "title",
+        "category",
+        "target",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppFeedback": {
+      "title": "AppFeedback",
+      "description": "User-submitted 1 to 5 star rating and optional comment feedback.",
+      "type": "object",
+      "properties": {
+        "feedbackId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rating": {
+          "type": "number"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "feedbackId",
+        "ownerId",
+        "rating",
+        "createdAt"
+      ]
+    },
+    "RentalTransaction": {
+      "title": "RentalTransaction",
+      "description": "Admin-only rental transaction ledger record stored in rental_transactions. Never accessible to non-admin roles.",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["rental"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
+        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "propertyName": { "type": "string", "maxLength": 120 },
+        "tenantName": { "type": "string", "maxLength": 100 },
+        "leasePeriod": { "type": "string", "maxLength": 60 },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transactionId",
+        "ownerId",
+        "referenceId",
+        "type",
+        "title",
+        "counterparty",
+        "subtitle",
+        "amount",
+        "direction",
+        "status",
+        "createdAt"
+      ]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Wallet top-ups, transfers, QR, travel, fee, promo, and community pocket records stored in wallet_transactions. Accessible to all 4 roles scoped by ownership (admin sees all).",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "topup",
+            "transfer_out",
+            "transfer_in",
+            "qr",
+            "travel",
+            "fee",
+            "request_sent",
+            "request_paid",
+            "promo_credit",
+            "promo_deduction",
+            "community_contribute",
+            "community_spend"
+          ]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
+        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "gatewayOrderId": { "type": "string", "maxLength": 100 },
+        "gatewayPaymentId": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transactionId",
+        "ownerId",
+        "referenceId",
+        "type",
+        "title",
+        "counterparty",
+        "subtitle",
+        "amount",
+        "direction",
+        "status",
+        "createdAt"
+      ]
+    },
+    "MobileRecharge": {
+      "title": "MobileRecharge",
+      "description": "Mobile recharge transaction records stored in mobile_recharges. Accessible to all 4 roles scoped by ownership (admin sees all).",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["recharge"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
+        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "mobileNumber": { "type": "string", "maxLength": 24 },
+        "operator": { "type": "string", "maxLength": 60 },
+        "circle": { "type": "string", "maxLength": 60 },
+        "planLabel": { "type": "string", "maxLength": 100 },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "gatewayOrderId": { "type": "string", "maxLength": 100 },
+        "gatewayPaymentId": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transactionId",
+        "ownerId",
+        "referenceId",
+        "type",
+        "title",
+        "counterparty",
+        "subtitle",
+        "amount",
+        "direction",
+        "status",
+        "createdAt"
+      ]
+    },
+    "BillPayment": {
+      "title": "BillPayment",
+      "description": "Utility & Bharat Connect (BBPS) bill payment records stored in bill_payments. Accessible to all 4 roles scoped by ownership (admin sees all).",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["bill"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "counterparty": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
+        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "billerName": { "type": "string", "maxLength": 100 },
+        "billerId": { "type": "string", "maxLength": 64 },
+        "consumerId": { "type": "string", "maxLength": 64 },
+        "billNumber": { "type": "string", "maxLength": 64 },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "gatewayOrderId": { "type": "string", "maxLength": 100 },
+        "gatewayPaymentId": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transactionId",
+        "ownerId",
+        "referenceId",
+        "type",
+        "title",
+        "counterparty",
+        "subtitle",
+        "amount",
+        "direction",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UserSecurityPin": {
+      "title": "UserSecurityPin",
+      "description": "Owner-only salted PBKDF2 hash metadata for device transaction PIN verification.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pinSalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "pinLength": {
+          "type": "integer",
+          "enum": [4, 6]
+        },
+        "iterations": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "pinSalt",
+        "pinHash",
+        "pinLength",
+        "iterations",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWallet" },
+      "description": "Authenticated user profile and U2Pay wallet document with RBAC role attribute (owner read; atomic verified credit; admin/distributor updates)."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/WalletReceipt" },
+      "description": "Simplified receipt records owned by the user."
+    },
+    "/users/{userId}/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Payment requests owned by the user."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/SavedContact" },
+      "description": "Synced and recent real contacts belonging strictly to the user."
+    },
+    "/users/{userId}/savedItems/{itemId}": {
+      "schema": { "$ref": "#/entities/SavedItem" },
+      "description": "Saved payment shortcuts, billers, and payees owned by the user."
+    },
+    "/users/{userId}/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/AppFeedback" },
+      "description": "Star ratings and optional feedback comments submitted by the user."
+    },
+    "/users/{userId}/commissions/{commissionId}": {
+      "schema": { "$ref": "#/entities/CommissionRecord" },
+      "description": "Transaction commission ledger records owned by the retailer or distributor."
+    },
+    "/users/{userId}/security/{docId}": {
+      "schema": { "$ref": "#/entities/UserSecurityPin" },
+      "description": "Owner-only salted PBKDF2 transaction PIN verification hash."
+    },
+    "/communityPockets/{pocketId}": {
+      "schema": { "$ref": "#/entities/CommunityPocket" },
+      "description": "Shared multi-member collective wallet pockets."
+    },
+    "/communityPocketInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/CommunityPocketInvite" },
+      "description": "Non-PII invite code lookup entries for joining Community Pockets."
+    },
+    "/communityPockets/{pocketId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/CommunityPocketMember" },
+      "description": "Per-member contribution and spending totals within a Community Pocket."
+    },
+    "/communityPockets/{pocketId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CommunityPocketEntry" },
+      "description": "Immutable contribution and spend activity entries for a Community Pocket."
+    },
+    "/distributors/{distributorId}/retailers/{retailerId}": {
+      "schema": { "$ref": "#/entities/DistributorRetailer" },
+      "description": "Retailers assigned to a distributor's network."
+    },
+    "/floatAllocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/FloatAllocation" },
+      "description": "Audit record of working capital float transfers from distributors to retailers."
+    },
+    "/systemAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SystemAuditLog" },
+      "description": "Immutable administrative audit event logs for security monitoring."
+    },
+    "/walletDirectory/{handleKey}": {
+      "schema": { "$ref": "#/entities/WalletDirectoryEntry" },
+      "description": "Non-PII public wallet directory for exact QR/handle lookups."
+    },
+    "/phoneDirectory/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneDirectoryEntry" },
+      "description": "Non-PII public phone-to-UID directory for exact P2P phone number lookups."
+    },
+    "/walletTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/WalletTransfer" },
+      "description": "Immutable atomic cross-user wallet transfer audit records."
+    },
+    "/rental_transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/RentalTransaction" },
+      "description": "Admin-only rental transaction ledger. Strictly inaccessible to distributor, retailer, and user roles."
+    },
+    "/wallet_transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Wallet transactions table accessible to all four roles (admin reads all, non-admins read own)."
+    },
+    "/mobile_recharges/{transactionId}": {
+      "schema": { "$ref": "#/entities/MobileRecharge" },
+      "description": "Mobile recharge transactions table accessible to all four roles (admin reads all, non-admins read own)."
+    },
+    "/bill_payments/{transactionId}": {
+      "schema": { "$ref": "#/entities/BillPayment" },
+      "description": "Bill payments table accessible to all four roles (admin reads all, non-admins read own)."
+    }
+  }
+}

@@ -1,0 +1,398 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="black"], [data-theme="black"] *));
+@custom-variant special (&:where([data-theme="special"], [data-theme="special"] *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-obsidian: #0B1120;
+  --color-canvas: #F7F8FA;
+  --color-indigo-electric: #4F46E5;
+  --color-emerald-brand: #10B981;
+}
+
+/* --- Semantic Theme Tokens --- */
+:root,
+[data-theme="bright"] {
+  --y2p-backdrop: #ECEEF3;
+  --y2p-canvas: #F7F8FA;
+  --y2p-surface: #FFFFFF;
+  --y2p-surface-hover: #F8FAFC;
+  --y2p-surface-soft: #F1F5F9;
+  --y2p-header-bg: rgba(247, 248, 250, 0.84);
+  --y2p-sheet-bg: #F7F8FA;
+  --y2p-sheet-chrome: #FFFFFF;
+  --y2p-drawer-bg: #FFFFFF;
+  --y2p-input-bg: #F7F8FA;
+  --y2p-input-focus-bg: #FFFFFF;
+  --y2p-border: rgba(15, 23, 42, 0.08);
+  --y2p-border-strong: #E2E8F0;
+  --y2p-text: #0F172A;
+  --y2p-text-secondary: #475569;
+  --y2p-text-muted: #64748B;
+  --y2p-muted: #64748B;
+  --y2p-accent: #4F46E5;
+  --y2p-accent-hover: #4338CA;
+  --y2p-brand-ink: #0B1120;
+  --y2p-card-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --y2p-shell-shadow: 0 24px 60px -15px rgba(15, 23, 42, 0.14);
+  --y2p-blur: 0px;
+}
+
+[data-theme="black"] {
+  --y2p-backdrop: #000000;
+  --y2p-canvas: #070A12;
+  --y2p-surface: #111622;
+  --y2p-surface-hover: #171E2E;
+  --y2p-surface-soft: #1B2336;
+  --y2p-header-bg: rgba(7, 10, 18, 0.82);
+  --y2p-sheet-bg: #070A12;
+  --y2p-sheet-chrome: #0E1320;
+  --y2p-drawer-bg: #0C101A;
+  --y2p-input-bg: #0A0E18;
+  --y2p-input-focus-bg: #141B2B;
+  --y2p-border: rgba(148, 163, 184, 0.14);
+  --y2p-border-strong: rgba(148, 163, 184, 0.24);
+  --y2p-text: #F8FAFC;
+  --y2p-text-secondary: #CBD5E1;
+  --y2p-text-muted: #94A3B8;
+  --y2p-muted: #94A3B8;
+  --y2p-accent: #4F46E5;
+  --y2p-accent-hover: #6366F1;
+  --y2p-brand-ink: #F8FAFC;
+  --y2p-card-shadow: 0 6px 24px -8px rgba(0, 0, 0, 0.55);
+  --y2p-shell-shadow: 0 24px 70px -10px rgba(0, 0, 0, 0.85);
+  --y2p-blur: 0px;
+}
+
+[data-theme="special"] {
+  --y2p-backdrop: #DDE8FA;
+  --y2p-canvas: linear-gradient(155deg, #E3F0FF 0%, #EFE8FF 38%, #E4FBF3 72%, #FFEDF6 100%);
+  --y2p-surface: rgba(255, 255, 255, 0.58);
+  --y2p-surface-hover: rgba(255, 255, 255, 0.78);
+  --y2p-surface-soft: rgba(255, 255, 255, 0.44);
+  --y2p-header-bg: rgba(255, 255, 255, 0.52);
+  --y2p-sheet-bg: linear-gradient(165deg, rgba(235, 244, 255, 0.94) 0%, rgba(242, 236, 255, 0.94) 48%, rgba(234, 251, 245, 0.94) 100%);
+  --y2p-sheet-chrome: rgba(255, 255, 255, 0.62);
+  --y2p-drawer-bg: rgba(255, 255, 255, 0.68);
+  --y2p-input-bg: rgba(255, 255, 255, 0.55);
+  --y2p-input-focus-bg: rgba(255, 255, 255, 0.88);
+  --y2p-border: rgba(255, 255, 255, 0.76);
+  --y2p-border-strong: rgba(255, 255, 255, 0.92);
+  --y2p-text: #0F172A;
+  --y2p-text-secondary: #334155;
+  --y2p-text-muted: #52627A;
+  --y2p-muted: #52627A;
+  --y2p-accent: #4F46E5;
+  --y2p-accent-hover: #4338CA;
+  --y2p-brand-ink: #0F172A;
+  --y2p-card-shadow: 0 8px 30px -10px rgba(79, 70, 229, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --y2p-shell-shadow: 0 28px 70px -14px rgba(79, 70, 229, 0.22);
+  --y2p-blur: 22px;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background: var(--y2p-backdrop);
+    color: var(--y2p-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* --- Semantic Theme Surface Utilities --- */
+.y2p-backdrop {
+  background: var(--y2p-backdrop);
+  transition: background 260ms ease;
+}
+
+[data-theme="special"] .y2p-backdrop {
+  background:
+    radial-gradient(circle at 15% 15%, rgba(99, 102, 241, 0.2), transparent 45%),
+    radial-gradient(circle at 85% 20%, rgba(56, 189, 248, 0.22), transparent 45%),
+    radial-gradient(circle at 75% 85%, rgba(16, 185, 129, 0.18), transparent 45%),
+    radial-gradient(circle at 20% 80%, rgba(244, 114, 182, 0.16), transparent 45%),
+    #e5eeff;
+}
+
+.y2p-shell {
+  background: var(--y2p-canvas);
+  color: var(--y2p-text);
+  box-shadow: var(--y2p-shell-shadow);
+  transition: background 260ms ease, color 220ms ease;
+}
+
+.y2p-header {
+  background: var(--y2p-header-bg);
+  border-color: var(--y2p-border);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.y2p-card {
+  background: var(--y2p-surface);
+  border: 1px solid var(--y2p-border);
+  box-shadow: var(--y2p-card-shadow);
+  backdrop-filter: blur(var(--y2p-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--y2p-blur)) saturate(180%);
+  transition: background 200ms ease, border-color 200ms ease, transform 150ms ease;
+}
+
+.y2p-card-interactive:hover {
+  background: var(--y2p-surface-hover);
+  border-color: var(--y2p-border-strong);
+}
+
+.y2p-soft {
+  background: var(--y2p-surface-soft);
+  border-color: var(--y2p-border);
+}
+
+.y2p-sheet {
+  background: var(--y2p-sheet-bg);
+  color: var(--y2p-text);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+}
+
+.y2p-sheet-chrome {
+  background: var(--y2p-sheet-chrome);
+  border-color: var(--y2p-border);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+.y2p-drawer {
+  background: var(--y2p-drawer-bg);
+  color: var(--y2p-text);
+  border-right: 1px solid var(--y2p-border);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+}
+
+.y2p-input {
+  background: var(--y2p-input-bg);
+  border: 1px solid var(--y2p-border-strong);
+  color: var(--y2p-text);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.y2p-input:focus,
+.y2p-input:focus-within {
+  background: var(--y2p-input-focus-bg);
+  border-color: #4F46E5;
+}
+
+.y2p-text {
+  color: var(--y2p-text);
+}
+
+.y2p-text-secondary {
+  color: var(--y2p-text-secondary);
+}
+
+.y2p-muted {
+  color: var(--y2p-text-muted);
+}
+
+.y2p-brand-ink {
+  color: var(--y2p-brand-ink);
+}
+
+.y2p-divider {
+  border-color: var(--y2p-border);
+}
+
+.y2p-divide > :not(:first-child) {
+  border-top: 1px solid var(--y2p-border);
+}
+
+/* ==========================================================================
+   3D Virtual U2Pay Card Flip System
+   ========================================================================== */
+.flip-card-perspective {
+  perspective: 1200px;
+}
+
+.flip-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 650ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.flip-card-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.flip-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  border-radius: 24px;
+  overflow: hidden;
+}
+
+.flip-card-back {
+  transform: rotateY(180deg);
+}
+
+/* Custom sleek scrollbar for mobile inner horizontal carousels */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Smooth shimmer for active recharge progress bar */
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+.animate-progress-shimmer {
+  animation: progress-shimmer 1.8s ease-in-out infinite;
+}
+
+/* Laser scan line for QR scanner */
+@keyframes qr-scan {
+  0%,
+  100% {
+    transform: translateY(0%);
+    opacity: 0.75;
+  }
+  50% {
+    transform: translateY(236px);
+    opacity: 1;
+  }
+}
+.animate-qr-scan {
+  animation: qr-scan 2.4s ease-in-out infinite;
+}
+
+/* Completion pulse ring for 10/10 digit progress */
+@keyframes complete-pop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.animate-complete-pop {
+  animation: complete-pop 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Bottom sheet entrance */
+@keyframes sheet-up {
+  0% {
+    transform: translateY(100%);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+.animate-sheet-up {
+  animation: sheet-up 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Side drawer entrance */
+@keyframes drawer-in {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+.animate-drawer-in {
+  animation: drawer-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle fade-in */
+@keyframes fade-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+.animate-fade-in {
+  animation: fade-in 0.22s ease-out forwards;
+}
+
+/* Success receipt pop */
+@keyframes receipt-bounce {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.animate-receipt-bounce {
+  animation: receipt-bounce 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 5-second balance reveal progress bar fill */
+@keyframes balance-reveal-fill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+.animate-balance-reveal {
+  transform-origin: left center;
+  animation: balance-reveal-fill 5s linear forwards;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-progress-shimmer,
+  .animate-qr-scan,
+  .animate-complete-pop,
+  .animate-sheet-up,
+  .animate-drawer-in,
+  .animate-fade-in,
+  .animate-receipt-bounce,
+  .animate-balance-reveal {
+    animation: none !important;
+  }
+
+  .flip-card-inner {
+    transition-duration: 0.01ms !important;
+  }
+}

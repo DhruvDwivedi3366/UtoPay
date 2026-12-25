@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">U2Pay Merchant</string>
+    <string name="checkout_title">Merchant Checkout</string>
+    <string name="original_cost_label">Original Cost</string>
+    <string name="original_cost_hint">Enter bill amount (₹)</string>
+    <string name="gst_label_format">GST (%s%%)</string>
+    <string name="total_payable_label">Total Payable</string>
+    <string name="payment_method_title">Choose Payment Method</string>
+    <string name="method_upi">UPI</string>
+    <string name="method_card">Card</string>
+    <string name="method_wallet">Wallet</string>
+    <string name="pay_now_default">Pay Now</string>
+    <string name="pay_now_amount">Pay %s</string>
+    <string name="processing_payment">Authorizing payment…</string>
+    <string name="payment_success_title">Payment Completed</string>
+    <string name="new_payment_cta">Start New Payment</string>
+</resources>
