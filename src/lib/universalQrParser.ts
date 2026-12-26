@@ -446,7 +446,7 @@ function parseUpiDeepLink(trimmed: string): ParsedUniversalQr | null {
   return {
     standard: 'UPI',
     route: 'upi_intent',
-    routeLabel: 'UPI Intent Router',
+    routeLabel: 'U2Pay Wallet · UPI QR',
     raw: trimmed,
     initiationType: amount ? 'DYNAMIC' : 'STATIC',
     isAmountLocked: Boolean(amount),
@@ -579,7 +579,7 @@ function parseEmvOrBharatQr(trimmed: string): ParsedUniversalQr | null {
 
   if (standard === 'BHARATQR' && embeddedVpa) {
     route = 'bharatqr_upi';
-    routeLabel = 'BharatQR → UPI Rail';
+    routeLabel = 'BharatQR · U2Pay Wallet';
     upiIntentUri = buildUpiIntentUri({
       pa: embeddedVpa,
       pn: merchantName,
@@ -591,10 +591,10 @@ function parseEmvOrBharatQr(trimmed: string): ParsedUniversalQr | null {
     });
   } else if (standard === 'BHARATQR') {
     route = 'bharatqr_card';
-    routeLabel = 'BharatQR Card Network';
+    routeLabel = 'BharatQR · U2Pay Wallet';
   } else {
     route = 'emvco_merchant';
-    routeLabel = 'EMVCo Merchant Network';
+    routeLabel = 'EMVCo · U2Pay Wallet';
   }
 
   return {
@@ -675,7 +675,7 @@ export function parseUniversalQrPayload(rawText: string): ParsedUniversalQr | nu
     return {
       standard: 'UPI',
       route: 'upi_intent',
-      routeLabel: 'UPI Intent Router',
+      routeLabel: 'U2Pay Wallet · UPI QR',
       raw: trimmed,
       initiationType: 'STATIC',
       isAmountLocked: false,

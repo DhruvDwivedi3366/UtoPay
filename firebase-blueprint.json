@@ -664,7 +664,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"]
+          "enum": ["Completed", "Success", "Pending", "Failed", "Sent", "Paid"]
         },
         "paymentMethod": {
           "type": "string",
@@ -1110,7 +1110,7 @@
         "subtitle": { "type": "string", "maxLength": 140 },
         "amount": { "type": "number" },
         "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
-        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "status": { "type": "string", "enum": ["Completed", "Success", "Pending", "Failed", "Sent", "Paid"] },
         "propertyName": { "type": "string", "maxLength": 120 },
         "tenantName": { "type": "string", "maxLength": 100 },
         "leasePeriod": { "type": "string", "maxLength": 60 },
@@ -1195,11 +1195,15 @@
         "subtitle": { "type": "string", "maxLength": 140 },
         "amount": { "type": "number" },
         "direction": { "type": "string", "enum": ["credit", "debit", "info"] },
-        "status": { "type": "string", "enum": ["Completed", "Pending", "Failed", "Sent", "Paid"] },
+        "status": { "type": "string", "enum": ["Completed", "Success", "Pending", "Failed", "Sent", "Paid"] },
         "mobileNumber": { "type": "string", "maxLength": 24 },
         "operator": { "type": "string", "maxLength": 60 },
         "circle": { "type": "string", "maxLength": 60 },
         "planLabel": { "type": "string", "maxLength": 100 },
+        "reevaluateAtMs": { "type": "number" },
+        "reevaluatedAtMs": { "type": "number" },
+        "technicalErrorCode": { "type": "string", "maxLength": 64 },
+        "refunded": { "type": "boolean" },
         "paymentMethod": { "type": "string", "maxLength": 60 },
         "gatewayOrderId": { "type": "string", "maxLength": 100 },
         "gatewayPaymentId": { "type": "string", "maxLength": 100 },

@@ -78,14 +78,13 @@ export function TransactionAuthModal({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [lockSeconds, setLockSeconds] = useState(0);
 
-  const autoPromptedRef = useRef(false);
   const verifyingRef = useRef(false);
 
   const syncLockCountdown = useCallback(() => {
     if (!uid) return 0;
     const lock = getPinLockoutState(uid);
     const secs = lock.locked ? Math.max(1, Math.ceil(lock.remainingMs / 1000)) : 0;
-    setLockSeconds(secs);
+    setLockSeconds((prev) => (prev !== secs ? secs : prev));
     return secs;
   }, [uid]);
 
@@ -96,7 +95,7 @@ export function TransactionAuthModal({
       if (next <= 0) {
         setError(null);
       }
-    }, 500);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [isOpen, lockSeconds, syncLockCountdown]);
 
@@ -108,7 +107,15 @@ export function TransactionAuthModal({
     try {
       const res = await verifyBiometricCredential(uid);
       if (res.ok) {
-        onSuccess();
+        try {
+          navigator.vibrate?.([30, 40, 30]);
+        } catch {
+          // ignore
+        }
+        setStatusNotice('Biometric verified');
+        window.setTimeout(() => {
+          onSuccess();
+        }, 120);
         return;
       }
       setError(res.error || 'Biometric verification failed. Use your Device PIN.');
@@ -120,7 +127,6 @@ export function TransactionAuthModal({
   // Initialize config whenever modal opens
   useEffect(() => {
     if (!isOpen || !uid) {
-      autoPromptedRef.current = false;
       verifyingRef.current = false;
       return;
     }
@@ -132,7 +138,6 @@ export function TransactionAuthModal({
     setError(null);
     setStatusNotice(null);
     setBusy(false);
-    autoPromptedRef.current = false;
     verifyingRef.current = false;
     syncLockCountdown();
 
@@ -172,15 +177,6 @@ export function TransactionAuthModal({
       active = false;
     };
   }, [isOpen, mode, onSecurityUpdated, syncLockCountdown, uid]);
-
-  // Automatically trigger fingerprint prompt once when opening directly on verify_bio
-  useEffect(() => {
-    if (!isOpen || loadingConfig || screen !== 'verify_bio' || autoPromptedRef.current) {
-      return;
-    }
-    autoPromptedRef.current = true;
-    void handleTriggerBiometric();
-  }, [handleTriggerBiometric, isOpen, loadingConfig, screen]);
 
   // Capture-phase Escape handler so underlying SheetContainer stays open
   useEffect(() => {
@@ -326,40 +322,70 @@ export function TransactionAuthModal({
 
   const handleDigitPress = useCallback(
     (digit: string) => {
-      if (busy || loadingConfig) return;
+      if (busy || verifyingRef.current || loadingConfig) return;
       if ((screen === 'verify_pin' || screen === 'manage_verify_old_pin') && lockSeconds > 0) {
         return;
       }
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // ignore
+      }
       setError(null);
-      setPinDigits((prev) => {
-        if (prev.length >= activePinTargetLength) return prev;
-        const next = prev + digit;
-        if (next.length === activePinTargetLength) {
-          void submitPinDigits(next);
-        }
-        return next;
-      });
+      setPinDigits((prev) => (prev.length < activePinTargetLength ? prev + digit : prev));
     },
-    [activePinTargetLength, busy, loadingConfig, lockSeconds, screen, submitPinDigits]
+    [activePinTargetLength, busy, loadingConfig, lockSeconds, screen]
   );
 
   const handleBackspace = useCallback(() => {
-    if (busy || loadingConfig) return;
+    if (busy || verifyingRef.current || loadingConfig) return;
+    try {
+      navigator.vibrate?.(8);
+    } catch {
+      // ignore
+    }
     setError(null);
     setPinDigits((prev) => prev.slice(0, -1));
   }, [busy, loadingConfig]);
 
   const handleClearDigits = useCallback(() => {
-    if (busy || loadingConfig) return;
+    if (busy || verifyingRef.current || loadingConfig) return;
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // ignore
+    }
     setError(null);
     setPinDigits('');
   }, [busy, loadingConfig]);
+
+  // Submit PIN automatically after the last digit is painted to the DOM
+  useEffect(() => {
+    if (
+      !isOpen ||
+      busy ||
+      verifyingRef.current ||
+      loadingConfig ||
+      pinDigits.length !== activePinTargetLength
+    ) {
+      return;
+    }
+
+    // Give browser 40ms to paint the final active dot visually before heavy hashing begins
+    const timer = window.setTimeout(() => {
+      void submitPinDigits(pinDigits);
+    }, 40);
+
+    return () => window.clearTimeout(timer);
+  }, [activePinTargetLength, busy, isOpen, loadingConfig, pinDigits, submitPinDigits]);
 
   // Support physical keyboard digits when a PIN entry screen is active
   useEffect(() => {
     if (
       !isOpen ||
       loadingConfig ||
+      busy ||
+      verifyingRef.current ||
       (screen !== 'verify_pin' &&
         screen !== 'setup_new_pin' &&
         screen !== 'setup_confirm_pin' &&
@@ -376,23 +402,18 @@ export function TransactionAuthModal({
       } else if (e.key === 'Backspace') {
         e.preventDefault();
         handleBackspace();
-      } else if (e.key === 'Enter' && pinDigits.length === activePinTargetLength) {
-        e.preventDefault();
-        void submitPinDigits(pinDigits);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    activePinTargetLength,
+    busy,
     handleBackspace,
     handleDigitPress,
     isOpen,
     loadingConfig,
-    pinDigits,
     screen,
-    submitPinDigits,
   ]);
 
   const handleToggleBiometricInManage = async () => {
@@ -558,28 +579,42 @@ export function TransactionAuthModal({
               {/* Biometric Prompt View */}
               {screen === 'verify_bio' && (
                 <div className="py-4 flex flex-col items-center text-center space-y-4">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleTriggerBiometric()}
-                    className="w-24 h-24 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border-2 border-[#4F46E5]/40 flex items-center justify-center text-[#4F46E5] dark:text-indigo-300 active:scale-95 transition-all cursor-pointer disabled:opacity-60"
-                    aria-label="Verify with fingerprint sensor"
-                  >
-                    {busy ? (
-                      <Loader2 className="w-10 h-10 animate-spin" />
-                    ) : (
-                      <Fingerprint className="w-11 h-11" />
+                  <div className="relative flex items-center justify-center">
+                    {!busy && (
+                      <div className="absolute inset-0 rounded-full bg-[#4F46E5]/20 animate-ping opacity-60 pointer-events-none" />
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleTriggerBiometric()}
+                      className="relative w-24 h-24 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 border-2 border-[#4F46E5] flex items-center justify-center text-[#4F46E5] dark:text-indigo-300 active:scale-95 transition-transform duration-75 cursor-pointer disabled:opacity-60 shadow-lg shadow-indigo-500/10 focus:outline-none"
+                      aria-label="Verify with fingerprint sensor"
+                    >
+                      {busy ? (
+                        <Loader2 className="w-10 h-10 animate-spin text-[#4F46E5]" />
+                      ) : (
+                        <Fingerprint className="w-11 h-11 text-[#4F46E5]" />
+                      )}
+                    </button>
+                  </div>
 
                   <div>
                     <p className="text-sm font-bold y2p-text">
-                      {busy ? 'Waiting for biometric confirmation…' : 'Touch fingerprint sensor'}
+                      {busy ? 'Scanning fingerprint…' : 'Touch sensor to verify'}
                     </p>
                     <p className="mt-1 text-xs y2p-muted max-w-[260px]">
-                      Confirm with your device fingerprint or Face ID to complete this payment.
+                      {busy
+                        ? 'Validating device biometric credentials…'
+                        : 'Tap the sensor or button below to authorize payment.'}
                     </p>
                   </div>
+
+                  {statusNotice && (
+                    <div className="w-full rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3 flex items-center justify-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-300">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{statusNotice}</span>
+                    </div>
+                  )}
 
                   {error && (
                     <div className="w-full rounded-2xl border border-amber-300/60 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 p-3 flex items-start gap-2 text-left text-xs text-amber-900 dark:text-amber-200">
@@ -593,10 +628,10 @@ export function TransactionAuthModal({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleTriggerBiometric()}
-                      className="flex-1 min-h-[46px] rounded-2xl bg-[#4F46E5] hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 min-h-[46px] rounded-2xl bg-[#4F46E5] hover:bg-indigo-500 active:scale-95 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform duration-75 select-none touch-manipulation focus:outline-none shadow-sm"
                     >
                       <Fingerprint className="w-4 h-4" />
-                      Retry Biometric
+                      {error ? 'Retry Biometric' : 'Verify Biometric'}
                     </button>
                     <button
                       type="button"
@@ -605,7 +640,7 @@ export function TransactionAuthModal({
                         setPinDigits('');
                         setScreen('verify_pin');
                       }}
-                      className="flex-1 min-h-[46px] rounded-2xl y2p-soft border y2p-text text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 min-h-[46px] rounded-2xl y2p-soft border y2p-text active:scale-95 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform duration-75 select-none touch-manipulation focus:outline-none"
                     >
                       <KeyRound className="w-4 h-4" />
                       Use Device PIN
@@ -720,7 +755,7 @@ export function TransactionAuthModal({
                     )}
 
                   {/* Interactive 3x4 Touch Keypad */}
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-3 gap-2 select-none touch-manipulation">
                     {KEYPAD_KEYS.map((key) => {
                       if (key === 'CLEAR') {
                         return (
@@ -729,7 +764,7 @@ export function TransactionAuthModal({
                             type="button"
                             disabled={busy || pinDigits.length === 0}
                             onClick={handleClearDigits}
-                            className="min-h-[52px] rounded-2xl y2p-soft border text-xs font-semibold y2p-text-secondary hover:opacity-85 disabled:opacity-40 transition-all active:scale-95 cursor-pointer"
+                            className="min-h-[52px] rounded-2xl y2p-soft border text-xs font-semibold y2p-text-secondary hover:opacity-85 disabled:opacity-30 transition-transform duration-75 active:scale-95 cursor-pointer select-none touch-manipulation focus:outline-none"
                           >
                             Clear
                           </button>
@@ -743,7 +778,7 @@ export function TransactionAuthModal({
                             disabled={busy || pinDigits.length === 0}
                             onClick={handleBackspace}
                             aria-label="Delete last digit"
-                            className="min-h-[52px] rounded-2xl y2p-soft border y2p-text-secondary hover:opacity-85 disabled:opacity-40 flex items-center justify-center transition-all active:scale-95 cursor-pointer"
+                            className="min-h-[52px] rounded-2xl y2p-soft border y2p-text-secondary hover:opacity-85 disabled:opacity-30 flex items-center justify-center transition-transform duration-75 active:scale-95 cursor-pointer select-none touch-manipulation focus:outline-none"
                           >
                             <Delete className="w-5 h-5" />
                           </button>
@@ -755,7 +790,7 @@ export function TransactionAuthModal({
                           type="button"
                           disabled={busy || lockSeconds > 0}
                           onClick={() => handleDigitPress(key)}
-                          className="min-h-[52px] rounded-2xl y2p-card y2p-card-interactive text-xl font-bold y2p-text tabular-nums flex items-center justify-center transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                          className="min-h-[52px] rounded-2xl y2p-card y2p-card-interactive text-2xl font-bold y2p-text tabular-nums flex items-center justify-center transition-transform duration-75 active:scale-95 disabled:opacity-40 cursor-pointer select-none touch-manipulation focus:outline-none"
                         >
                           {key}
                         </button>

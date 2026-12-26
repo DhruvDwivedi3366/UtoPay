@@ -37,6 +37,29 @@ export function isSecureCameraContext(): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
+export const CAMERA_PERMISSION_CACHE_KEY = 'u2pay_camera_permission_granted_v1';
+
+export function getStoredCameraPermissionGranted(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(CAMERA_PERMISSION_CACHE_KEY) === 'true';
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function setStoredCameraPermissionGranted(granted: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CAMERA_PERMISSION_CACHE_KEY, granted ? 'true' : 'false');
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Checks runtime camera permission via the Permissions API when available.
  * Falls back to 'prompt' on browsers/WebViews that do not expose camera status
@@ -50,6 +73,11 @@ export async function queryCameraPermission(): Promise<CameraPermissionState> {
     return 'denied';
   }
 
+  // If already persisted as granted locally, treat as granted
+  if (getStoredCameraPermissionGranted()) {
+    return 'granted';
+  }
+
   const permissionsApi = navigator.permissions;
   if (!permissionsApi?.query) {
     return 'prompt';
@@ -59,7 +87,11 @@ export async function queryCameraPermission(): Promise<CameraPermissionState> {
     const status = await permissionsApi.query({
       name: 'camera' as PermissionName,
     });
-    if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+    if (status.state === 'granted') {
+      setStoredCameraPermissionGranted(true);
+      return 'granted';
+    }
+    if (status.state === 'denied' || status.state === 'prompt') {
       return status.state;
     }
     return 'prompt';

@@ -46,6 +46,7 @@ export interface PayUCheckoutOrderResponse {
     app: UpiAppId;
     bankcode: string;
     schemeUrl: string;
+    appSchemeUrl?: string;
   };
   receiptRef: string;
 }
@@ -70,36 +71,51 @@ export interface PayUResponsePayload {
   bank_ref_num?: string;
   error?: string;
   error_Message?: string;
+  field9?: string;
   txnMessage?: string;
   key?: string;
 }
 
 export interface PayUVerifyResponse {
   verified: boolean;
-  status: 'Completed' | 'Pending' | 'Failed';
+  status: 'Completed' | 'Pending' | 'Failed' | 'Cancelled';
   txnid: string;
   mihpayid: string;
   bankRefNum?: string;
   mode?: string;
   referenceId: string;
   amount: number;
+  credited?: boolean;
   verifiedAt: string;
   source: 'reverse_hash' | 'verify_payment_api' | 'combined';
+  failureCode?: string;
   message?: string;
 }
 
 export interface PayUStatusResponse {
   found: boolean;
-  status: 'Completed' | 'Pending' | 'Failed';
+  status: 'Completed' | 'Pending' | 'Failed' | 'Cancelled';
   txnid: string;
   mihpayid?: string;
   bankRefNum?: string;
   mode?: string;
   amount?: number;
+  credited?: boolean;
+  failureCode?: string;
   message?: string;
   referenceId?: string;
   checkedAt: string;
   source: 'payu_api' | 'webhook_store' | 'order_store';
+}
+
+export interface PayUCreditClaimResponse {
+  authorized: boolean;
+  txnid: string;
+  referenceId: string;
+  amount: number;
+  currency: CurrencyCode;
+  mihpayid?: string;
+  bankRefNum?: string;
 }
 
 interface PayUBoltCallbackPayload {
@@ -213,8 +229,24 @@ export function loadPayUBoltScript(env: PayUEnvironment): Promise<boolean> {
   return sdkLoadPromise;
 }
 
+export const INSUFFICIENT_BANK_FUNDS_MESSAGE =
+  'Transaction could not be processed due to insufficient funds in your linked bank account. Your wallet balance was not updated.';
+
+export function isInsufficientFundsMessage(rawText?: string | null): boolean {
+  if (!rawText) return false;
+  const lower = rawText.toLowerCase();
+  return (
+    lower.includes('not sufficient balance') ||
+    lower.includes('insufficient balance') ||
+    lower.includes('insufficient fund') ||
+    lower.includes('insufficient_funds') ||
+    lower.includes('low balance') ||
+    /\b(u30|nsb|z9|zm|respcode[=:\s]*51|error[=:\s]*51)\b/i.test(lower)
+  );
+}
+
 /**
- * Normalizes PayU Bolt response/exception error messages into clear user copy.
+ * Normalizes PayU Bolt / UPI callback error messages into clear user copy.
  */
 export function formatPayUErrorMessage(
   payload?: PayUResponsePayload | null,
@@ -222,23 +254,27 @@ export function formatPayUErrorMessage(
 ): string {
   const raw =
     payload?.error_Message ||
+    payload?.field9 ||
     payload?.txnMessage ||
     payload?.error ||
     fallbackMessage ||
     '';
   const trimmed = raw.trim();
+  if (isInsufficientFundsMessage(trimmed) || isInsufficientFundsMessage(fallbackMessage)) {
+    return INSUFFICIENT_BANK_FUNDS_MESSAGE;
+  }
   if (!trimmed) {
-    return 'Transaction was declined or could not be completed via PayU.';
+    return 'Transaction was declined or could not be completed by your bank. Your wallet balance was not updated.';
   }
   const lower = trimmed.toLowerCase();
   if (lower === 'no error' || lower === 'none') {
-    return 'Payment was cancelled before completion.';
+    return 'Payment was cancelled before confirmation. Your wallet balance was not updated.';
   }
   if (lower.includes('hash') && lower.includes('mismatch')) {
-    return 'Security signature check failed. Please retry your top-up.';
+    return 'Security signature verification failed. Your wallet balance was not updated.';
   }
-  if (lower.includes('cancel') || lower.includes('user cancelled')) {
-    return 'Checkout was cancelled before confirmation.';
+  if (lower.includes('cancel') || lower.includes('aborted') || lower.includes('dropped')) {
+    return 'Payment was cancelled before confirmation. Your wallet balance was not updated.';
   }
   return trimmed.slice(0, 220);
 }
@@ -249,7 +285,34 @@ export function formatPayUErrorMessage(
 export function isSafeUpiIntentUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === 'upi:';
+    return (
+      parsed.protocol === 'upi:' ||
+      parsed.protocol === 'tez:' ||
+      parsed.protocol === 'phonepe:' ||
+      parsed.protocol === 'paytmmp:'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely triggers a UPI app deep-link intent via an ephemeral anchor click
+ * without navigating the top-level window away or calling window.open.
+ */
+export function triggerUpiAppIntent(rawUrl: string): boolean {
+  if (typeof document === 'undefined' || !isSafeUpiIntentUrl(rawUrl)) {
+    return false;
+  }
+  try {
+    const link = document.createElement('a');
+    link.href = rawUrl;
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
   } catch {
     return false;
   }
@@ -345,6 +408,33 @@ export async function checkPayUTransactionStatus(
   const data = (await res.json()) as PayUStatusResponse & { error?: string };
   if (!res.ok) {
     throw new Error(data.error || 'Could not fetch PayU transaction status.');
+  }
+  return data;
+}
+
+export async function claimVerifiedPayUCredit(
+  txnid: string
+): Promise<PayUCreditClaimResponse> {
+  const token = await getBearerToken();
+  const res = await fetch('/api/payments/claim-credit', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ txnid }),
+  });
+
+  const data = (await res.json()) as PayUCreditClaimResponse & {
+    error?: string;
+    code?: string;
+  };
+  if (!res.ok || !data.authorized) {
+    const err = new Error(
+      data.error || 'Payment verification required before wallet credit.'
+    ) as Error & { code?: string };
+    err.code = data.code;
+    throw err;
   }
   return data;
 }

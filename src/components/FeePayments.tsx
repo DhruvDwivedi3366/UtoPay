@@ -30,14 +30,13 @@ interface FeePaymentsProps {
 }
 
 const FEE_TABS: Array<{
-  id: FeeCategoryId | 'amc';
+  id: FeeCategoryId;
   label: string;
   icon: typeof GraduationCap;
 }> = [
   { id: 'education', label: 'Education', icon: GraduationCap },
   { id: 'society', label: 'Society', icon: Building },
   { id: 'municipal', label: 'Municipal', icon: Landmark },
-  { id: 'amc', label: 'AMC', icon: CalendarClock },
 ];
 
 export function FeePayments({
@@ -47,7 +46,7 @@ export function FeePayments({
   currency,
   onPayFee,
 }: FeePaymentsProps) {
-  const [category, setCategory] = useState<FeeCategoryId | 'amc'>('education');
+  const [category, setCategory] = useState<FeeCategoryId>('education');
   const [selectedInstitution, setSelectedInstitution] =
     useState<FeeInstitution | null>(null);
   const [unitId, setUnitId] = useState('');
@@ -56,7 +55,7 @@ export function FeePayments({
   const [error, setError] = useState<string | null>(null);
 
   const institutions = useMemo(
-    () => (category === 'amc' ? [] : FEE_INSTITUTIONS.filter((item) => item.category === category)),
+    () => FEE_INSTITUTIONS.filter((item) => item.category === category),
     [category]
   );
 
@@ -145,7 +144,7 @@ export function FeePayments({
       }
     >
       {/* Category Selector */}
-      <div className="grid grid-cols-4 gap-1 p-1 bg-slate-200/70 dark:bg-white/10 special:bg-white/45 rounded-2xl">
+      <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/70 dark:bg-white/10 special:bg-white/45 rounded-2xl">
         {FEE_TABS.map((tab) => {
           const Icon = tab.icon;
           const active = category === tab.id;
@@ -173,10 +172,6 @@ export function FeePayments({
         })}
       </div>
 
-      {category === 'amc' ? (
-        <AmcUserCard />
-      ) : (
-        <>
       {/* Institution Selector */}
       <div className="mt-4">
         <p className="text-xs font-semibold y2p-muted mb-2 px-1">
@@ -312,8 +307,6 @@ export function FeePayments({
             </div>
           </div>
         </div>
-      )}
-        </>
       )}
     </SheetContainer>
   );

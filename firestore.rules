@@ -392,7 +392,7 @@ service cloud.firestore {
         && data.amount > 0
         && data.amount <= 1000000
         && data.direction in ['credit', 'debit', 'info']
-        && data.status in ['Completed', 'Pending', 'Failed', 'Sent', 'Paid']
+        && data.status in ['Completed', 'Success', 'Pending', 'Failed', 'Sent', 'Paid']
         && isValidOptionalString(data, 'paymentMethod', 60)
         && isValidOptionalString(data, 'gatewayOrderId', 100)
         && isValidOptionalString(data, 'gatewayPaymentId', 100)
@@ -928,7 +928,7 @@ service cloud.firestore {
         && data.amount > 0
         && data.amount <= 10000000
         && data.direction in ['credit', 'debit', 'info']
-        && data.status in ['Completed', 'Pending', 'Failed', 'Sent', 'Paid']
+        && data.status in ['Completed', 'Success', 'Pending', 'Failed', 'Sent', 'Paid']
         && isValidOptionalString(data, 'paymentMethod', 60)
         && data.createdAt is timestamp;
     }
@@ -1049,6 +1049,10 @@ service cloud.firestore {
           'operator',
           'circle',
           'planLabel',
+          'reevaluateAtMs',
+          'reevaluatedAtMs',
+          'technicalErrorCode',
+          'refunded',
           'paymentMethod',
           'gatewayOrderId',
           'gatewayPaymentId',
@@ -1060,6 +1064,10 @@ service cloud.firestore {
         && isValidOptionalString(data, 'operator', 60)
         && isValidOptionalString(data, 'circle', 60)
         && isValidOptionalString(data, 'planLabel', 100)
+        && (!('reevaluateAtMs' in data) || ((data.reevaluateAtMs is int || data.reevaluateAtMs is float) && data.reevaluateAtMs >= 0))
+        && (!('reevaluatedAtMs' in data) || ((data.reevaluatedAtMs is int || data.reevaluatedAtMs is float) && data.reevaluatedAtMs >= 0))
+        && isValidOptionalString(data, 'technicalErrorCode', 64)
+        && (!('refunded' in data) || data.refunded is bool)
         && isValidOptionalString(data, 'gatewayOrderId', 100)
         && isValidOptionalString(data, 'gatewayPaymentId', 100);
     }
@@ -1275,8 +1283,8 @@ service cloud.firestore {
 
     // --- Collection: User Wallets (Owner-only PII, RBAC Role Updates, Atomic Credits) ---
     match /users/{userId} {
-      // PII isolation: owner or platform admin can read
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      // Exact document lookup allowed for verified users so atomic transfers can read recipient balance; list is restricted to admin
+      allow get: if isValidId(userId) && isEmailVerified();
       // Admin can list users for management
       allow list: if isAdmin();
 
@@ -1421,7 +1429,7 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidWalletReceipt(incoming(), userId)
           && existing().status == 'Pending'
-          && incoming().status in ['Completed', 'Failed']
+          && incoming().status in ['Completed', 'Success', 'Failed']
           && incoming().ownerId == existing().ownerId
           && incoming().referenceId == existing().referenceId
           && incoming().type == existing().type
@@ -1771,7 +1779,7 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid
         && isValidWalletTransaction(incoming(), transactionId)
         && existing().status == 'Pending'
-        && incoming().status in ['Completed', 'Failed']
+        && incoming().status in ['Completed', 'Success', 'Failed']
         && incoming().ownerId == existing().ownerId
         && incoming().transactionId == existing().transactionId
         && incoming().referenceId == existing().referenceId
@@ -1799,7 +1807,22 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time;
 
-      allow update, delete: if false;
+      allow update: if isValidId(transactionId)
+        && isEmailVerified()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && isValidMobileRecharge(incoming(), transactionId)
+        && existing().status == 'Pending'
+        && incoming().status in ['Completed', 'Success', 'Failed']
+        && incoming().ownerId == existing().ownerId
+        && incoming().transactionId == existing().transactionId
+        && incoming().referenceId == existing().referenceId
+        && incoming().type == existing().type
+        && incoming().amount == existing().amount
+        && incoming().direction == existing().direction
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subtitle', 'gatewayPaymentId', 'reevaluatedAtMs', 'refunded']);
+
+      allow delete: if false;
     }
 
     // --- Collection: bill_payments (All 4 roles; owner or admin) ---

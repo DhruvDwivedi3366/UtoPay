@@ -48,13 +48,23 @@ import { QrScannerOverlay } from './components/QrScannerOverlay';
 import { ReceiptSheet } from './components/ReceiptSheet';
 import { RetailerTerminal } from './components/RetailerTerminal';
 import { SavedItemsModal } from './components/SavedItemsModal';
+import { InstallAppModal } from './components/InstallAppModal';
 import { ShareAppModal } from './components/ShareAppModal';
 import { SideDrawer } from './components/SideDrawer';
 import {
+  fetchRechargeStatus,
+  processMobileRecharge,
   recordTransactionInTable,
+  reevaluatePendingRecharges,
   resolveTransactionTable,
+  type ProcessRechargeResult,
 } from './lib/transactions';
 import { SimpleHistory } from './components/SimpleHistory';
+import {
+  NativeNotificationsCenter,
+  type NativeAppNotification,
+} from './components/NativeNotificationsCenter';
+import { showWalletPushNotification } from './lib/pushNotifications';
 import { Toast } from './components/Toast';
 import {
   TransactionAuthModal,
@@ -77,6 +87,12 @@ import {
   readStoredLocation,
 } from './lib/location';
 import {
+  checkPayUTransactionStatus,
+  claimVerifiedPayUCredit,
+  INSUFFICIENT_BANK_FUNDS_MESSAGE,
+  isInsufficientFundsMessage,
+} from './lib/payu';
+import {
   ackPromoDeduction,
   checkPromoWallet,
   grantEndUserPromo,
@@ -84,6 +100,7 @@ import {
   syncPromoWalletState,
 } from './lib/promoJob';
 import { fetchRbacProfile, recordCommission, setRbacRole, signoutRbac, updateRbacPhone } from './lib/rbac';
+import type { PaymentQrStandard } from './lib/universalQrParser';
 import { copyTextToClipboard, generateUserVirtualCard } from './lib/virtualCard';
 import {
   formatPhoneDisplay,
@@ -207,6 +224,8 @@ export default function App() {
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
 
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
+  const [nativeNotifications, setNativeNotifications] = useState<NativeAppNotification[]>([]);
+  const [nativeNotifModalOpen, setNativeNotifModalOpen] = useState(false);
   const [contacts, setContacts] = useState<ContactPerson[]>([]);
   const [requests, setRequests] = useState<PaymentRequestItem[]>([]);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptRecord | null>(null);
@@ -437,7 +456,11 @@ export default function App() {
           if (!active) return;
 
           if (!snap.exists()) {
-            const initialRole = pendingRoleRef.current || 'user';
+            const storedRole = (
+              (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('u2pay_pending_role')) ||
+              (typeof localStorage !== 'undefined' && localStorage.getItem('u2pay_pending_role'))
+            ) as UserRole | null;
+            const initialRole = pendingRoleRef.current || storedRole || 'user';
             const synced = await syncBackendRole(firebaseUser, initialRole, {
               notifyOnDenied: initialRole === 'admin',
             }).catch(() => ({ token: '', role: 'user' as UserRole, phone: undefined, error: undefined }));
@@ -500,7 +523,11 @@ export default function App() {
               rawRole === 'user'
                 ? rawRole
                 : 'user';
-            const desiredRole = pendingRoleRef.current || validFirestoreRole;
+            const storedRole = (
+              (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('u2pay_pending_role')) ||
+              (typeof localStorage !== 'undefined' && localStorage.getItem('u2pay_pending_role'))
+            ) as UserRole | null;
+            const desiredRole = pendingRoleRef.current || storedRole || validFirestoreRole;
             const synced = await syncBackendRole(firebaseUser, desiredRole, {
               notifyOnDenied: desiredRole === 'admin',
             }).catch(async () => {
@@ -644,6 +671,14 @@ export default function App() {
                 typeof data.gatewayOrderId === 'string' ? data.gatewayOrderId : undefined,
               gatewayPaymentId:
                 typeof data.gatewayPaymentId === 'string' ? data.gatewayPaymentId : undefined,
+              reevaluateAtMs:
+                typeof data.reevaluateAtMs === 'number' ? data.reevaluateAtMs : undefined,
+              reevaluatedAtMs:
+                typeof data.reevaluatedAtMs === 'number' ? data.reevaluatedAtMs : undefined,
+              technicalErrorCode:
+                typeof data.technicalErrorCode === 'string' ? data.technicalErrorCode : undefined,
+              refunded:
+                typeof data.refunded === 'boolean' ? data.refunded : undefined,
             };
           })
           .filter(
@@ -651,6 +686,17 @@ export default function App() {
           )
           .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
         setReceipts(list);
+        const alerts: NativeAppNotification[] = list.map((r) => ({
+          id: r.referenceId,
+          title: r.direction === 'credit' ? 'Funds Credited · U2Pay' : 'Funds Debited · U2Pay',
+          body: `${r.title} · ${r.subtitle || r.counterparty}`,
+          amount: r.amount,
+          direction: r.direction === 'credit' ? 'credit' : 'debit',
+          timestamp: r.timestamp,
+          read: true,
+          referenceId: r.referenceId,
+        }));
+        setNativeNotifications(alerts);
       },
       (err) => {
         console.error('Receipts listener error:', err);
@@ -787,6 +833,10 @@ export default function App() {
       paymentMethod?: string;
       gatewayOrderId?: string;
       gatewayPaymentId?: string;
+      reevaluateAtMs?: number;
+      reevaluatedAtMs?: number;
+      technicalErrorCode?: string;
+      refunded?: boolean;
     }): Promise<ReceiptRecord> => {
       if (!firebaseUser) {
         throw new Error('Not signed in.');
@@ -825,6 +875,10 @@ export default function App() {
       if (targetTable === 'mobile_recharges') {
         tableDocData.mobileNumber = params.counterparty.slice(0, 24);
         tableDocData.planLabel = params.subtitle.slice(0, 100);
+        if (params.reevaluateAtMs) tableDocData.reevaluateAtMs = params.reevaluateAtMs;
+        if (params.reevaluatedAtMs) tableDocData.reevaluatedAtMs = params.reevaluatedAtMs;
+        if (params.technicalErrorCode) tableDocData.technicalErrorCode = params.technicalErrorCode.slice(0, 64);
+        if (typeof params.refunded === 'boolean') tableDocData.refunded = params.refunded;
       } else if (targetTable === 'bill_payments') {
         tableDocData.billerName = params.title.slice(0, 100);
       }
@@ -845,7 +899,14 @@ export default function App() {
           gatewayOrderId: params.gatewayOrderId,
           gatewayPaymentId: params.gatewayPaymentId,
           ...(targetTable === 'mobile_recharges'
-            ? { mobileNumber: params.counterparty, planLabel: params.subtitle }
+            ? {
+                mobileNumber: params.counterparty,
+                planLabel: params.subtitle,
+                reevaluateAtMs: params.reevaluateAtMs,
+                reevaluatedAtMs: params.reevaluatedAtMs,
+                technicalErrorCode: params.technicalErrorCode,
+                refunded: params.refunded,
+              }
             : {}),
           ...(targetTable === 'bill_payments' ? { billerName: params.title } : {}),
         }).catch(() => {});
@@ -866,6 +927,10 @@ export default function App() {
         gatewayOrderId: params.gatewayOrderId,
         gatewayPaymentId: params.gatewayPaymentId,
         tableName: targetTable,
+        reevaluateAtMs: params.reevaluateAtMs,
+        reevaluatedAtMs: params.reevaluatedAtMs,
+        technicalErrorCode: params.technicalErrorCode,
+        refunded: params.refunded,
       };
     },
     [authToken, firebaseUser]
@@ -1388,9 +1453,30 @@ export default function App() {
         source: 'recent',
       });
 
+      const token =
+        authToken || (await firebaseUser.getIdToken().catch(() => ''));
+
+      if (token) {
+        void recordTransactionInTable(token, 'wallet_transactions', {
+          referenceId,
+          type: transferType === 'qr' ? 'qr' : 'transfer_out',
+          title:
+            transferType === 'qr'
+              ? `Paid QR · ${payload.recipientName}`
+              : `Sent to ${payload.recipientName}`,
+          counterparty: normalizeHandle(payload.recipientHandle),
+          subtitle:
+            payload.note.trim() ||
+            (transferType === 'qr' ? 'Personal QR Pay' : 'Wallet Transfer'),
+          amount,
+          direction: 'debit',
+          status: 'Completed',
+          paymentMethod: 'U2Pay Wallet',
+          gatewayOrderId: transferId,
+        }).catch(() => null);
+      }
+
       if (activeRole === 'user' && promoStatus === 'active' && promoBalance > 0) {
-        const token =
-          authToken || (await firebaseUser.getIdToken().catch(() => ''));
         if (token) {
           await notifyPromoTransactionProcessed(token, {
             referenceId,
@@ -1404,6 +1490,10 @@ export default function App() {
           expectedPromoId: promoId || undefined,
         });
       }
+
+      showWalletPushNotification('Funds Debited · U2Pay Wallet', {
+        body: `Successfully sent ${formatMoney(amount, baseCurrency)} to ${payload.recipientName}.`,
+      });
 
       showReceipt({
         id: referenceId,
@@ -1518,48 +1608,197 @@ export default function App() {
     ]
   );
 
+  const handleUniversalQrWalletPay = useCallback(
+    async (payload: {
+      standard: PaymentQrStandard;
+      payeeName: string;
+      payeeVpa?: string;
+      merchantId?: string;
+      transactionRef?: string;
+      amount: number;
+      note: string;
+    }): Promise<boolean> => {
+      if (!firebaseUser || !userProfile) return false;
+      const amount = Math.round(payload.amount * 100) / 100;
+      if (!Number.isFinite(amount) || amount <= 0) return false;
+      if (amount > 100000) {
+        notify(`Maximum single QR payment is ${formatMoney(100000, baseCurrency)}.`, 'error');
+        return false;
+      }
+      if (balance < amount) {
+        notify(
+          `Insufficient wallet balance. Available: ${formatMoney(balance, baseCurrency)}.`,
+          'error'
+        );
+        return false;
+      }
+
+      const counterparty =
+        payload.payeeVpa || payload.merchantId || `${payload.standard} Merchant`;
+
+      const authorized = await authorizeTransaction({
+        title: `Pay QR · ${payload.payeeName}`,
+        subtitle: counterparty,
+        amount,
+        currency: baseCurrency,
+        category: 'transfer',
+      });
+      if (!authorized) {
+        notify('Transaction authentication cancelled.', 'info');
+        return false;
+      }
+
+      const ok = await debitWalletBalance(amount);
+      if (!ok) return false;
+
+      const referenceId = generateReferenceId('QRW');
+      const rec = await persistOwnerReceipt({
+        referenceId,
+        type: 'qr',
+        title: `Paid QR · ${payload.payeeName}`,
+        counterparty,
+        subtitle: payload.note.trim() || `${payload.standard} · Internal Wallet Pay`,
+        amount,
+        direction: 'debit',
+        status: 'Completed',
+        paymentMethod: 'U2Pay Wallet',
+        gatewayOrderId: payload.transactionRef,
+      });
+
+      if (payload.payeeVpa || payload.merchantId) {
+        await handleSaveContact({
+          name: payload.payeeName,
+          handle: payload.payeeVpa || payload.merchantId || payload.payeeName,
+          source: 'recent',
+        }).catch(() => {});
+      }
+
+      showReceipt(rec);
+      return true;
+    },
+    [
+      authorizeTransaction,
+      balance,
+      baseCurrency,
+      debitWalletBalance,
+      firebaseUser,
+      handleSaveContact,
+      notify,
+      persistOwnerReceipt,
+      showReceipt,
+      userProfile,
+    ]
+  );
+
   const handlePaymentOutcome = useCallback(
-    async (payload: TopUpOutcomePayload) => {
-      if (!firebaseUser) return;
+    async (payload: TopUpOutcomePayload): Promise<boolean> => {
+      if (!firebaseUser) return false;
+
       if (payload.status === 'Completed') {
+        if (!payload.gatewayOrderId) {
+          notify(
+            'Missing PayU transaction ID. Your wallet balance was not updated.',
+            'error'
+          );
+          return false;
+        }
+
+        let exactVerifiedAmount = 0;
+        let verifiedReferenceId = payload.referenceId;
+        let verifiedMihpayid = payload.gatewayPaymentId;
+        try {
+          const claim = await claimVerifiedPayUCredit(payload.gatewayOrderId);
+          exactVerifiedAmount = Math.round(claim.amount * 100) / 100;
+          verifiedReferenceId = claim.referenceId || payload.referenceId;
+          verifiedMihpayid = claim.mihpayid || payload.gatewayPaymentId;
+        } catch (err) {
+          notify(
+            err instanceof Error
+              ? err.message
+              : 'Payment verification failed on server. Your wallet was not credited.',
+            'error'
+          );
+          return false;
+        }
+
+        if (!Number.isFinite(exactVerifiedAmount) || exactVerifiedAmount <= 0) {
+          notify('Invalid verified deposit amount.', 'error');
+          return false;
+        }
+
         const userRef = doc(db, 'users', firebaseUser.uid);
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(userRef);
           const current = snap.exists() ? Number(snap.data().balance) || 0 : 0;
-          const next = Math.round((current + payload.amount) * 100) / 100;
+          const next = Math.round((current + exactVerifiedAmount) * 100) / 100;
           tx.update(userRef, {
             balance: next,
             updatedAt: serverTimestamp(),
           });
         });
-      }
 
-      const record = await persistOwnerReceipt({
-        referenceId: payload.referenceId,
-        type: 'topup',
-        title:
-          payload.status === 'Completed'
-            ? 'Wallet Top-Up'
-            : payload.status === 'Pending'
-              ? 'Top-Up Pending'
-              : 'Top-Up Failed',
-        counterparty: payload.paymentMethod,
-        subtitle: payload.reason || 'PayU UPI',
-        amount: payload.amount,
-        direction: 'credit',
-        status: payload.status,
-        paymentMethod: payload.paymentMethod,
-        gatewayOrderId: payload.gatewayOrderId,
-        gatewayPaymentId: payload.gatewayPaymentId,
-      });
+        const record = await persistOwnerReceipt({
+          referenceId: verifiedReferenceId,
+          type: 'topup',
+          title: 'Wallet Top-Up',
+          counterparty: payload.paymentMethod,
+          subtitle: payload.reason || 'Verified PayU UPI Deposit',
+          amount: exactVerifiedAmount,
+          direction: 'credit',
+          status: 'Completed',
+          paymentMethod: payload.paymentMethod,
+          gatewayOrderId: payload.gatewayOrderId,
+          gatewayPaymentId: verifiedMihpayid,
+        });
 
-      if (payload.status === 'Completed') {
         showReceipt(record);
-        notify(`Added ${formatMoney(payload.amount, baseCurrency)} to wallet`, 'success');
+        notify(`Added ${formatMoney(exactVerifiedAmount, baseCurrency)} to wallet`, 'success');
         if (activeRole === 'user' && promoBalance <= 0) {
           void grantEndUserPromoCredit('topup');
         }
+        return true;
       }
+
+      // Non-completed outcomes NEVER update wallet balance
+      const isInsufficient =
+        payload.failureCode === 'INSUFFICIENT_FUNDS' ||
+        isInsufficientFundsMessage(payload.reason);
+      const safeReason = isInsufficient
+        ? INSUFFICIENT_BANK_FUNDS_MESSAGE
+        : payload.reason ||
+          (payload.cancelled
+            ? 'Payment cancelled before bank confirmation.'
+            : 'PayU UPI deposit did not complete.');
+
+      if (payload.amount > 0) {
+        await persistOwnerReceipt({
+          referenceId: payload.referenceId,
+          type: 'topup',
+          title:
+            payload.status === 'Pending'
+              ? 'Top-Up Pending'
+              : payload.cancelled
+                ? 'Top-Up Cancelled'
+                : isInsufficient
+                  ? 'Top-Up Failed (Insufficient Funds)'
+                  : 'Top-Up Failed',
+          counterparty: payload.paymentMethod,
+          subtitle: safeReason,
+          amount: payload.amount,
+          direction: 'info',
+          status: payload.status === 'Pending' ? 'Pending' : 'Failed',
+          paymentMethod: payload.paymentMethod,
+          gatewayOrderId: payload.gatewayOrderId,
+          gatewayPaymentId: payload.gatewayPaymentId,
+        }).catch(() => {});
+      }
+
+      if (payload.status === 'Failed') {
+        notify(safeReason, 'error');
+      } else {
+        notify(safeReason, 'info');
+      }
+      return false;
     },
     [
       activeRole,
@@ -1572,6 +1811,108 @@ export default function App() {
       showReceipt,
     ]
   );
+
+  // Handle browser redirect returns from PayU callback (/api/payments/payu/callback)
+  const handledRedirectTxnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!firebaseUser || !userProfile) return;
+    const params = new URLSearchParams(window.location.search);
+    const payuStatus = params.get('payu_status');
+    const payuTxnid = params.get('payu_txnid');
+    const payuCode = params.get('payu_code');
+    if (!payuStatus && !payuTxnid) return;
+
+    const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    const dedupeKey = payuTxnid || `no_txn_${payuStatus}`;
+    if (handledRedirectTxnRef.current === dedupeKey) return;
+    handledRedirectTxnRef.current = dedupeKey;
+
+    if (!payuTxnid) {
+      if (payuCode === 'INSUFFICIENT_FUNDS') {
+        notify(INSUFFICIENT_BANK_FUNDS_MESSAGE, 'error');
+      } else if (payuStatus === 'cancelled') {
+        notify('Deposit cancelled before bank confirmation. Your wallet was not updated.', 'info');
+      } else if (payuStatus !== 'success') {
+        notify('UPI deposit did not complete. Your wallet balance was not updated.', 'error');
+      }
+      return;
+    }
+
+    void checkPayUTransactionStatus(payuTxnid)
+      .then(async (statusRes) => {
+        if (statusRes.status === 'Completed' && !statusRes.credited) {
+          await handlePaymentOutcome({
+            status: 'Completed',
+            amount: statusRes.amount || 0,
+            paymentMethod: 'PayU UPI',
+            referenceId: statusRes.referenceId || generateReferenceId('TOP'),
+            gatewayOrderId: statusRes.txnid,
+            gatewayPaymentId: statusRes.mihpayid,
+          });
+          return;
+        }
+        if (statusRes.status === 'Cancelled') {
+          await handlePaymentOutcome({
+            status: 'Failed',
+            amount: statusRes.amount || 0,
+            paymentMethod: 'PayU UPI',
+            referenceId: statusRes.referenceId || generateReferenceId('CNC'),
+            gatewayOrderId: statusRes.txnid,
+            gatewayPaymentId: statusRes.mihpayid,
+            failureCode: statusRes.failureCode || 'USER_CANCELLED',
+            cancelled: true,
+            reason:
+              statusRes.message ||
+              'Payment cancelled before bank confirmation. Your wallet balance was not updated.',
+          });
+          return;
+        }
+        if (statusRes.status === 'Failed') {
+          await handlePaymentOutcome({
+            status: 'Failed',
+            amount: statusRes.amount || 0,
+            paymentMethod: 'PayU UPI',
+            referenceId: statusRes.referenceId || generateReferenceId('FLD'),
+            gatewayOrderId: statusRes.txnid,
+            gatewayPaymentId: statusRes.mihpayid,
+            failureCode:
+              statusRes.failureCode ||
+              (payuCode === 'INSUFFICIENT_FUNDS' ? 'INSUFFICIENT_FUNDS' : 'BANK_DECLINED'),
+            reason:
+              statusRes.failureCode === 'INSUFFICIENT_FUNDS' ||
+              payuCode === 'INSUFFICIENT_FUNDS' ||
+              isInsufficientFundsMessage(statusRes.message)
+                ? INSUFFICIENT_BANK_FUNDS_MESSAGE
+                : statusRes.message ||
+                  'UPI deposit failed. Your wallet balance was not updated.',
+          });
+          return;
+        }
+        if (statusRes.status === 'Pending') {
+          await handlePaymentOutcome({
+            status: 'Pending',
+            amount: statusRes.amount || 0,
+            paymentMethod: 'PayU UPI',
+            referenceId: statusRes.referenceId || generateReferenceId('PND'),
+            gatewayOrderId: statusRes.txnid,
+            gatewayPaymentId: statusRes.mihpayid,
+            reason:
+              statusRes.message ||
+              'Awaiting confirmation from your bank & UPI app. Your wallet balance was not changed.',
+          });
+        }
+      })
+      .catch((err) => {
+        notify(
+          err instanceof Error
+            ? err.message
+            : 'Could not verify PayU callback status. Your wallet was not updated.',
+          'error'
+        );
+      });
+  }, [firebaseUser, handlePaymentOutcome, notify, userProfile]);
 
   const handleBbpsOutcome = useCallback(
     async ({ outcome, bill }: BbpsOutcomePayload): Promise<boolean> => {
@@ -1618,6 +1959,183 @@ export default function App() {
     },
     [authToken, debitWalletBalance, notify, persistOwnerReceipt, showReceipt]
   );
+
+  const handleReevaluateRecharge = useCallback(
+    async (referenceId: string) => {
+      if (!firebaseUser) return;
+      const token = authToken || (await firebaseUser.getIdToken().catch(() => '')) || '';
+      if (!token) return;
+
+      try {
+        const result = await fetchRechargeStatus(token, referenceId);
+        const updatedStatus = result.transaction.status;
+        const subtitle = result.transaction.subtitle;
+
+        // If the status has transitioned from Pending -> Success or Failed
+        if (updatedStatus !== 'Pending') {
+          // 1. Update user's receipt in Firestore
+          const receiptDocRef = doc(db, 'users', firebaseUser.uid, 'receipts', referenceId);
+          await updateDoc(receiptDocRef, {
+            status: updatedStatus,
+            subtitle,
+            reevaluatedAtMs: result.transaction.reevaluatedAtMs || Date.now(),
+            ...(typeof result.transaction.refunded === 'boolean'
+              ? { refunded: result.transaction.refunded }
+              : {}),
+          }).catch(() => null);
+
+          // 2. Update top-level mobile_recharges table
+          const topDocRef = doc(db, 'mobile_recharges', referenceId);
+          await updateDoc(topDocRef, {
+            status: updatedStatus,
+            subtitle,
+            reevaluatedAtMs: result.transaction.reevaluatedAtMs || Date.now(),
+            ...(typeof result.transaction.refunded === 'boolean'
+              ? { refunded: result.transaction.refunded }
+              : {}),
+          }).catch(() => null);
+
+          // 3. If failed & refunded, credit back to user balance
+          if (updatedStatus === 'Failed' && result.transaction.refunded) {
+            const userRef = doc(db, 'users', firebaseUser.uid);
+            await runTransaction(db, async (tx) => {
+              const snap = await tx.get(userRef);
+              if (!snap.exists()) return;
+              const currentBal = Number(snap.data().balance) || 0;
+              tx.update(userRef, {
+                balance: Math.round((currentBal + result.transaction.amount) * 100) / 100,
+                updatedAt: serverTimestamp(),
+              });
+            }).catch(() => null);
+            notify(
+              `Recharge failed after 24h SLA. ${formatMoney(result.transaction.amount, baseCurrency)} refunded to wallet.`,
+              'info'
+            );
+          } else if (updatedStatus === 'Success' || updatedStatus === 'Completed') {
+            notify(
+              `Recharge confirmed by operator! Status updated to Success.`,
+              'success'
+            );
+          }
+
+          // Refresh active receipt if currently open
+          setActiveReceipt((prev) =>
+            prev && prev.referenceId === referenceId
+              ? {
+                  ...prev,
+                  status: updatedStatus,
+                  subtitle,
+                  reevaluatedAtMs: result.transaction.reevaluatedAtMs || Date.now(),
+                  refunded: result.transaction.refunded,
+                }
+              : prev
+          );
+        } else {
+          notify(
+            `Awaiting operator confirmation (~${Math.ceil(result.remainingMs / (60 * 1000))}m remaining in 24h window).`,
+            'info'
+          );
+        }
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Could not re-evaluate recharge status.',
+          'error'
+        );
+      }
+    },
+    [authToken, baseCurrency, firebaseUser, notify]
+  );
+
+  // Periodic 24-hour Pending Recharge Re-Evaluation Worker
+  useEffect(() => {
+    if (!firebaseUser || !authToken || authFlowInProgress) return;
+    let cancelled = false;
+
+    const checkPendingRecharges = async () => {
+      const pendingRecharges = receipts.filter(
+        (r) => r.type === 'recharge' && r.status === 'Pending'
+      );
+      if (pendingRecharges.length === 0) return;
+
+      try {
+        const payload = pendingRecharges.map((r) => ({
+          referenceId: r.referenceId,
+          mobileNumber: r.counterparty,
+          operator: r.title.replace(/\s+Recharge$/i, ''),
+          planLabel: r.subtitle,
+          amount: r.amount,
+          createdAtMs: Date.parse(r.timestamp) || Date.now(),
+          reevaluateAtMs: r.reevaluateAtMs,
+          technicalErrorCode: r.technicalErrorCode,
+        }));
+
+        const result = await reevaluatePendingRecharges(authToken, payload);
+        if (cancelled || !result.transitioned || result.transitioned.length === 0) return;
+
+        for (const job of result.transitioned) {
+          const matchingReceipt = receipts.find(
+            (r) => r.referenceId === job.referenceId && r.status === 'Pending'
+          );
+          if (!matchingReceipt) continue;
+
+          const nextStatus = job.status;
+          const subtitle = job.subtitle;
+
+          // 1. Update user receipt
+          const receiptDocRef = doc(db, 'users', firebaseUser.uid, 'receipts', job.referenceId);
+          await updateDoc(receiptDocRef, {
+            status: nextStatus,
+            subtitle,
+            reevaluatedAtMs: job.reevaluatedAtMs || Date.now(),
+            ...(typeof job.refunded === 'boolean' ? { refunded: job.refunded } : {}),
+          }).catch(() => null);
+
+          // 2. Update mobile_recharges doc
+          const topDocRef = doc(db, 'mobile_recharges', job.referenceId);
+          await updateDoc(topDocRef, {
+            status: nextStatus,
+            subtitle,
+            reevaluatedAtMs: job.reevaluatedAtMs || Date.now(),
+            ...(typeof job.refunded === 'boolean' ? { refunded: job.refunded } : {}),
+          }).catch(() => null);
+
+          // 3. If failed & refunded, credit back wallet balance
+          if (nextStatus === 'Failed' && job.refunded) {
+            const userRef = doc(db, 'users', firebaseUser.uid);
+            await runTransaction(db, async (tx) => {
+              const snap = await tx.get(userRef);
+              if (!snap.exists()) return;
+              const currentBal = Number(snap.data().balance) || 0;
+              tx.update(userRef, {
+                balance: Math.round((currentBal + job.amount) * 100) / 100,
+                updatedAt: serverTimestamp(),
+              });
+            }).catch(() => null);
+
+            notify(
+              `Pending recharge of ₹${job.amount} for ${job.mobileNumber} failed after 24h SLA. ₹${job.amount} has been refunded to your wallet.`,
+              'info'
+            );
+          } else if (nextStatus === 'Success' || nextStatus === 'Completed') {
+            notify(
+              `Pending recharge of ₹${job.amount} for ${job.mobileNumber} confirmed by operator! Status updated to Success.`,
+              'success'
+            );
+          }
+        }
+      } catch (err) {
+        console.warn('Recharge re-evaluation background check error:', err);
+      }
+    };
+
+    void checkPendingRecharges();
+    const intervalId = window.setInterval(checkPendingRecharges, 30000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [authFlowInProgress, authToken, firebaseUser, notify, receipts]);
 
   const refreshBalance = useCallback(async () => {
     if (!firebaseUser) return;
@@ -1933,7 +2451,7 @@ export default function App() {
 
   if (!authReady || isSigningOut) {
     return (
-      <div className="min-h-screen w-full y2p-backdrop flex items-center justify-center">
+      <div className="w-full min-h-full y2p-backdrop flex items-center justify-center">
         <div className="w-8 h-8 rounded-full border-3 border-[#4F46E5]/25 border-t-[#4F46E5] animate-spin" />
       </div>
     );
@@ -1949,8 +2467,8 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full y2p-backdrop flex justify-center">
-      <div className="relative w-full max-w-md min-h-screen y2p-shell flex flex-col">
+    <div className="w-full min-h-full y2p-backdrop flex items-stretch justify-center">
+      <div className="relative w-full max-w-md min-h-full y2p-shell flex flex-col pb-[max(1rem,env(safe-area-inset-bottom,0px))]">
         {/* Sticky Minimal Header */}
         <header className="sticky top-0 z-30 y2p-header border-b px-4 py-3 flex items-center justify-between gap-3">
           <button
@@ -1970,8 +2488,8 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveModal('my_qr')}
-            aria-label="Show my personal QR code"
+            onClick={() => setActiveModal('qr')}
+            aria-label="Open QR scanner camera"
             className="min-h-[44px] min-w-[44px] -mr-1 rounded-2xl y2p-soft border flex items-center justify-center y2p-text hover:opacity-85 active:scale-95 transition-all"
           >
             <QrCode className="w-5 h-5 text-[#4F46E5] dark:text-indigo-300" />
@@ -2172,6 +2690,7 @@ export default function App() {
           onOpenCommunityPocket={() => setActiveModal('community_pocket')}
           onOpenSavedItems={() => setActiveModal('saved_items')}
           onOpenShareApp={() => setActiveModal('share_app')}
+          onOpenInstallApp={() => setActiveModal('install_app')}
           onOpenHistory={() => setActiveModal('history')}
           onOpenFeedback={() => setActiveModal('feedback')}
           onOpenSecurity={handleOpenSecuritySettings}
@@ -2230,8 +2749,8 @@ export default function App() {
           currency={baseCurrency}
           currentUid={firebaseUser.uid}
           onOpenMyQr={() => setActiveModal('my_qr')}
-          onAuthorizePayment={authorizeTransaction}
           onConfirmQrPay={(payload) => handleAtomicTransfer(payload, 'qr')}
+          onConfirmUniversalWalletPay={handleUniversalQrWalletPay}
         />
 
         {/* Mobile Recharge Modal */}
@@ -2240,14 +2759,65 @@ export default function App() {
           onClose={() => setActiveModal(null)}
           balance={balance}
           currency={baseCurrency}
-          onConfirmRecharge={async ({ mobile, operator, plan }: {
+          onOpenAddMoney={() => setActiveModal('add_money')}
+          onConfirmRecharge={async ({
+            mobile,
+            operator,
+            plan,
+            simulateTechnicalError,
+          }: {
             mobile: string;
             operator: OperatorInfo;
             plan: RechargePlan;
+            simulateTechnicalError?: boolean;
           }) => {
+            const formattedMobile = mobile.startsWith('+') ? mobile : `+91 ${mobile}`;
+            const refId = generateReferenceId('RCH');
+            const token = authToken || (await firebaseUser.getIdToken().catch(() => '')) || '';
+
+            // SYSTEM LOGIC RULE 1: Verify balance first.
+            // If insufficient, set status to 'Failed' without debiting funds.
+            if (balance < plan.price) {
+              const failedReceipt = await persistOwnerReceipt({
+                referenceId: refId,
+                type: 'recharge',
+                title: `${operator.name} Recharge`,
+                counterparty: formattedMobile,
+                subtitle: `Failed · Insufficient balance (${formatMoney(balance, baseCurrency)} < ${formatMoney(plan.price, baseCurrency)})`,
+                amount: plan.price,
+                direction: 'debit',
+                status: 'Failed',
+                paymentMethod: 'U2Pay Wallet',
+                technicalErrorCode: 'INSUFFICIENT_BALANCE',
+              });
+
+              // Log failed recharge balance check with backend
+              if (token) {
+                await processMobileRecharge(token, {
+                  referenceId: refId,
+                  mobileNumber: formattedMobile,
+                  operator: operator.name,
+                  circle: operator.circle,
+                  planLabel: `${plan.data} · ${plan.validity}`,
+                  amount: plan.price,
+                  walletBalance: balance,
+                  walletDebited: false,
+                  simulateTechnicalError: false,
+                }).catch(() => null);
+              }
+
+              showReceipt(failedReceipt);
+              notify(
+                `Recharge failed: insufficient wallet balance (${formatMoney(balance, baseCurrency)} < ${formatMoney(plan.price, baseCurrency)}).`,
+                'error'
+              );
+              return false;
+            }
+
+            // SYSTEM LOGIC RULE 2: If balance is sufficient, proceed with device authentication & wallet debit
             const authorized = await authorizeTransaction({
               title: `${operator.name} Recharge`,
-              subtitle: `${mobile.startsWith('+') ? mobile : `+91 ${mobile}`} · ${plan.data}`,
+              subtitle: `${formattedMobile} · ${plan.data} · ${plan.validity}`,
               amount: plan.price,
               currency: baseCurrency,
               category: 'recharge',
@@ -2256,21 +2826,135 @@ export default function App() {
               notify('Recharge authentication cancelled.', 'info');
               return false;
             }
-            const ok = await debitWalletBalance(plan.price);
-            if (!ok) return false;
-            const rec = await persistOwnerReceipt({
-              referenceId: generateReferenceId('RCH'),
-              type: 'recharge',
-              title: `${operator.name} Recharge`,
-              counterparty: mobile.startsWith('+') ? mobile : `+91 ${mobile}`,
-              subtitle: `${operator.circle} · ${plan.data} · ${plan.validity}`,
-              amount: plan.price,
-              direction: 'debit',
-              status: 'Completed',
-              paymentMethod: 'U2Pay Wallet',
-            });
-            showReceipt(rec);
-            return true;
+
+            const debited = await debitWalletBalance(plan.price);
+            if (!debited) {
+              notify('Failed to debit wallet balance. Please try again.', 'error');
+              return false;
+            }
+
+            // SYSTEM LOGIC RULE 3: Process recharge with operator engine.
+            // If a technical error occurs (network drop, gateway timeout, 5xx, or simulated error),
+            // set status to 'Pending' with a 24-hour SLA re-evaluation window.
+            try {
+              let rechargeResult: ProcessRechargeResult | null = null;
+              if (token) {
+                rechargeResult = await processMobileRecharge(token, {
+                  referenceId: refId,
+                  mobileNumber: formattedMobile,
+                  operator: operator.name,
+                  circle: operator.circle,
+                  planLabel: `${plan.data} · ${plan.validity}`,
+                  amount: plan.price,
+                  walletBalance: balance,
+                  walletDebited: true,
+                  simulateTechnicalError: Boolean(simulateTechnicalError),
+                }).catch((err) => {
+                  console.warn('Recharge operator gateway technical delay:', err);
+                  return null;
+                });
+              }
+
+              const isPending =
+                simulateTechnicalError ||
+                !rechargeResult ||
+                rechargeResult.status === 'Pending';
+
+              if (isPending) {
+                const reevalAt = Date.now() + 24 * 60 * 60 * 1000;
+                const pendingReceipt = await persistOwnerReceipt({
+                  referenceId: refId,
+                  type: 'recharge',
+                  title: `${operator.name} Recharge`,
+                  counterparty: formattedMobile,
+                  subtitle:
+                    rechargeResult?.message ||
+                    'Awaiting operator confirmation. Will re-evaluate in 24 hours.',
+                  amount: plan.price,
+                  direction: 'debit',
+                  status: 'Pending',
+                  paymentMethod: 'U2Pay Wallet',
+                  reevaluateAtMs: reevalAt,
+                  technicalErrorCode:
+                    rechargeResult?.transaction?.technicalErrorCode ||
+                    'OPERATOR_GATEWAY_TIMEOUT',
+                });
+
+                showReceipt(pendingReceipt);
+                notify(
+                  'Technical error during telecom processing. Status set to Pending with a 24-hour operator resolution window.',
+                  'info'
+                );
+                return true;
+              }
+
+              if (rechargeResult?.status === 'Success') {
+                const successReceipt = await persistOwnerReceipt({
+                  referenceId: refId,
+                  type: 'recharge',
+                  title: `${operator.name} Recharge`,
+                  counterparty: formattedMobile,
+                  subtitle: `${operator.circle} · ${plan.data} · ${plan.validity}`,
+                  amount: plan.price,
+                  direction: 'debit',
+                  status: 'Success',
+                  paymentMethod: 'U2Pay Wallet',
+                });
+                showReceipt(successReceipt);
+                notify('Mobile recharge successful!', 'success');
+                return true;
+              }
+
+              // In case operator rejected right after dispatch, refund wallet balance
+              const userRef = doc(db, 'users', firebaseUser.uid);
+              await runTransaction(db, async (tx) => {
+                const snap = await tx.get(userRef);
+                if (!snap.exists()) return;
+                const currentBal = Number(snap.data().balance) || 0;
+                tx.update(userRef, {
+                  balance: Math.round((currentBal + plan.price) * 100) / 100,
+                  updatedAt: serverTimestamp(),
+                });
+              }).catch(() => null);
+
+              const failedReceipt = await persistOwnerReceipt({
+                referenceId: refId,
+                type: 'recharge',
+                title: `${operator.name} Recharge`,
+                counterparty: formattedMobile,
+                subtitle: rechargeResult?.message || 'Operator rejected recharge request.',
+                amount: plan.price,
+                direction: 'debit',
+                status: 'Failed',
+                paymentMethod: 'U2Pay Wallet',
+                refunded: true,
+                technicalErrorCode: 'OPERATOR_DECLINED',
+              });
+              showReceipt(failedReceipt);
+              notify('Recharge declined by operator. Amount refunded to wallet.', 'error');
+              return false;
+            } catch (err) {
+              const reevalAt = Date.now() + 24 * 60 * 60 * 1000;
+              const pendingReceipt = await persistOwnerReceipt({
+                referenceId: refId,
+                type: 'recharge',
+                title: `${operator.name} Recharge`,
+                counterparty: formattedMobile,
+                subtitle: 'Technical error during operator dispatch. Re-evaluating after 24 hours.',
+                amount: plan.price,
+                direction: 'debit',
+                status: 'Pending',
+                paymentMethod: 'U2Pay Wallet',
+                reevaluateAtMs: reevalAt,
+                technicalErrorCode: 'CLIENT_NETWORK_TIMEOUT',
+              });
+              showReceipt(pendingReceipt);
+              notify(
+                'Technical error encountered. Transaction set to Pending with 24-hour SLA re-evaluation.',
+                'info'
+              );
+              return true;
+            }
           }}
         />
 
@@ -2502,6 +3186,13 @@ export default function App() {
           onNotify={notify}
         />
 
+        {/* Install / Download App Modal */}
+        <InstallAppModal
+          isOpen={activeModal === 'install_app'}
+          onClose={() => setActiveModal(null)}
+          onNotify={notify}
+        />
+
         {/* Feedback Modal */}
         <FeedbackModal
           isOpen={activeModal === 'feedback'}
@@ -2523,6 +3214,7 @@ export default function App() {
           currency={baseCurrency}
           onClose={() => setActiveReceipt(null)}
           onCopyRef={(refId) => void handleCopy(refId, 'Reference ID')}
+          onReevaluateRecharge={handleReevaluateRecharge}
           isNewConfirmation={isNewConfirmation}
         />
 
@@ -2537,6 +3229,26 @@ export default function App() {
           onSuccess={handleAuthModalSuccess}
           onCancel={handleAuthModalCancel}
           onSecurityUpdated={setSecuritySummary}
+        />
+
+        {/* Native In-App Transaction Push Notifications Center */}
+        <NativeNotificationsCenter
+          isOpen={nativeNotifModalOpen}
+          onClose={() => setNativeNotifModalOpen(false)}
+          notifications={nativeNotifications}
+          currency={baseCurrency}
+          onClearAll={() => setNativeNotifications([])}
+          onMarkAsRead={(id) =>
+            setNativeNotifications((prev) =>
+              prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+            )
+          }
+          onSelectNotification={(n) => {
+            if (n.referenceId) {
+              const matched = receipts.find((r) => r.referenceId === n.referenceId);
+              if (matched) showReceipt(matched, false);
+            }
+          }}
         />
 
         <Toast toast={toast} onDismiss={() => setToast(null)} />

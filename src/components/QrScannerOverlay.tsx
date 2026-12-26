@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  ExternalLink,
   Flashlight,
   FlashlightOff,
   ImagePlus,
@@ -19,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SwitchCamera,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -32,20 +32,24 @@ import {
   watchCameraPermission,
   type CameraErrorInfo,
   type CameraPermissionState,
+  setStoredCameraPermissionGranted,
 } from '../lib/cameraPermissions';
 import {
   parseUniversalQrPayload,
   type ParsedUniversalQr,
+  type PaymentQrStandard,
 } from '../lib/universalQrParser';
 import { copyTextToClipboard } from '../lib/virtualCard';
-import { lookupWalletByHandle } from '../lib/walletQr';
+import {
+  lookupWalletByHandle,
+  lookupWalletByPhone,
+  normalizePhoneNumber,
+} from '../lib/walletQr';
 import type {
   CurrencyConfig,
   WalletDirectoryProfile,
 } from '../types/wallet';
-import type { TransactionAuthRequest } from '../lib/deviceAuth';
 import { formatMoney } from '../utils/format';
-import { UpiAppPickerSheet } from './UpiAppPickerSheet';
 
 interface QrScannerOverlayProps {
   isOpen: boolean;
@@ -54,11 +58,20 @@ interface QrScannerOverlayProps {
   currency: CurrencyConfig;
   currentUid: string;
   onOpenMyQr: () => void;
-  onAuthorizePayment?: (req: TransactionAuthRequest) => Promise<boolean>;
   onConfirmQrPay: (payload: {
     recipientUid: string;
     recipientName: string;
     recipientHandle: string;
+    recipientPhone?: string;
+    amount: number;
+    note: string;
+  }) => Promise<boolean>;
+  onConfirmUniversalWalletPay: (payload: {
+    standard: PaymentQrStandard;
+    payeeName: string;
+    payeeVpa?: string;
+    merchantId?: string;
+    transactionRef?: string;
     amount: number;
     note: string;
   }) => Promise<boolean>;
@@ -74,8 +87,8 @@ export function QrScannerOverlay({
   currency,
   currentUid,
   onOpenMyQr,
-  onAuthorizePayment,
   onConfirmQrPay,
+  onConfirmUniversalWalletPay,
 }: QrScannerOverlayProps) {
   const [permissionState, setPermissionState] = useState<CameraPermissionState>('checking');
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'initializing' | 'active' | 'error'>('idle');
@@ -100,8 +113,6 @@ export function QrScannerOverlay({
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [showUpiAppPicker, setShowUpiAppPicker] = useState(false);
-  const [upiSheetAmount, setUpiSheetAmount] = useState<number | undefined>(undefined);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -186,7 +197,46 @@ export function QrScannerOverlay({
         return;
       }
 
-      // Route 2/3/4: UPI, BharatQR, or EMVCo universal payment QR
+      // Route 2/3/4: UPI, BharatQR, or EMVCo universal payment QR — resolve internally first
+      setResolving(true);
+      setError(null);
+      try {
+        let matchedInternal: WalletDirectoryProfile | null = null;
+        if (universal.payeeVpa) {
+          const [localPart, domainPart] = universal.payeeVpa.split('@');
+          const lowerLocal = (localPart || '').toLowerCase();
+          const lowerDomain = (domainPart || '').toLowerCase();
+          if (lowerLocal.endsWith('.u2pay')) {
+            matchedInternal = await lookupWalletByHandle(`@${lowerLocal}`).catch(() => null);
+          } else if (lowerDomain === 'u2pay') {
+            matchedInternal = await lookupWalletByHandle(`@${lowerLocal}.u2pay`).catch(() => null);
+          } else if (localPart && normalizePhoneNumber(localPart).valid) {
+            matchedInternal = await lookupWalletByPhone(localPart).catch(() => null);
+          }
+        }
+        if (!matchedInternal && universal.mobileNumber && normalizePhoneNumber(universal.mobileNumber).valid) {
+          matchedInternal = await lookupWalletByPhone(universal.mobileNumber).catch(() => null);
+        }
+
+        if (matchedInternal) {
+          if (matchedInternal.uid === currentUid) {
+            setError('You cannot pay your own QR code. Share it to receive money.');
+            handledScanRef.current = false;
+            return;
+          }
+          stopCamera();
+          setScannedUniversal(null);
+          setScannedRecipient(matchedInternal);
+          setAmountInput(universal.amount ? String(universal.amount) : '');
+          setNote(universal.note || '');
+          setShowPasteBox(false);
+          return;
+        }
+      } finally {
+        setResolving(false);
+      }
+
+      // Open internal U2Pay wallet payment screen (never launch external UPI pop-ups)
       stopCamera();
       setError(null);
       setScannedRecipient(null);
@@ -196,8 +246,6 @@ export function QrScannerOverlay({
       setShowRawPayload(false);
       setCopiedLabel(null);
       setShowPasteBox(false);
-      setShowUpiAppPicker(false);
-      setUpiSheetAmount(universal.amount);
     },
     [currentUid, resolving, stopCamera]
   );
@@ -295,6 +343,7 @@ export function QrScannerOverlay({
 
         streamRef.current = stream;
         setPermissionState('granted');
+        setStoredCameraPermissionGranted(true);
 
         const videoTrack = stream.getVideoTracks()[0];
         if (videoTrack) {
@@ -437,8 +486,6 @@ export function QrScannerOverlay({
     setNote('');
     setError(null);
     setSubmitting(false);
-    setShowUpiAppPicker(false);
-    setUpiSheetAmount(undefined);
     handledScanRef.current = false;
     onClose();
   };
@@ -451,8 +498,6 @@ export function QrScannerOverlay({
     setAmountInput('');
     setNote('');
     setError(null);
-    setShowUpiAppPicker(false);
-    setUpiSheetAmount(undefined);
     handledScanRef.current = false;
   };
 
@@ -466,40 +511,55 @@ export function QrScannerOverlay({
     }
   };
 
-  const handleOpenUpiPicker = async () => {
-    if (!scannedUniversal || !scannedUniversal.payeeVpa || submitting) return;
+  const handleUniversalWalletPay = async () => {
+    if (!scannedUniversal || submitting) return;
     if (scannedUniversal.crc.present && !scannedUniversal.crc.valid) {
       setError('Blocked: CRC-16 checksum verification failed.');
       return;
     }
 
-    let finalAmount: number | undefined = scannedUniversal.amount;
-    if (!scannedUniversal.isAmountLocked && amountInput.trim()) {
-      if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
-        setError('Enter an amount greater than 0.');
-        return;
-      }
-      if (parsedAmount > 1000000) {
-        setError('Maximum routed payment amount is 10,00,000.');
-        return;
-      }
-      finalAmount = Math.round(parsedAmount * 100) / 100;
+    const finalAmount =
+      scannedUniversal.isAmountLocked && scannedUniversal.amount
+        ? scannedUniversal.amount
+        : Math.round(parsedAmount * 100) / 100;
+
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
+      setError('Enter an amount greater than 0.');
+      return;
+    }
+    if (finalAmount > 100000) {
+      setError(`Maximum single QR payment is ${formatMoney(100000, currency)}.`);
+      return;
+    }
+    if (finalAmount > balance) {
+      setError(`Insufficient wallet balance. Available: ${formatMoney(balance, currency)}.`);
+      return;
     }
 
+    setSubmitting(true);
     setError(null);
-    if (onAuthorizePayment) {
-      const authorized = await onAuthorizePayment({
-        title: scannedUniversal.payeeName,
-        subtitle: scannedUniversal.payeeVpa,
+    try {
+      const ok = await onConfirmUniversalWalletPay({
+        standard: scannedUniversal.standard,
+        payeeName: scannedUniversal.payeeName,
+        payeeVpa: scannedUniversal.payeeVpa,
+        merchantId: scannedUniversal.merchantId,
+        transactionRef: scannedUniversal.transactionRef || scannedUniversal.billNumber,
         amount: finalAmount,
-        currency,
-        category: 'transfer',
+        note: note.trim(),
       });
-      if (!authorized) return;
+      if (ok) {
+        handleClose();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'QR payment failed. Your wallet was not charged.'
+      );
+    } finally {
+      setSubmitting(false);
     }
-
-    setUpiSheetAmount(finalAmount);
-    setShowUpiAppPicker(true);
   };
 
   const handleSwitchCamera = () => {
@@ -585,6 +645,7 @@ export function QrScannerOverlay({
         recipientUid: scannedRecipient.uid,
         recipientName: scannedRecipient.displayName,
         recipientHandle: scannedRecipient.handle,
+        recipientPhone: scannedRecipient.phone,
         amount: Math.round(parsedAmount * 100) / 100,
         note: note.trim(),
       });
@@ -952,60 +1013,58 @@ export function QrScannerOverlay({
                 </div>
               )}
 
-              {/* Amount & Note (for UPI / BharatQR→UPI routes) */}
-              {(scannedUniversal.route === 'upi_intent' || scannedUniversal.route === 'bharatqr_upi') && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="universal-qr-amount" className="text-xs font-semibold y2p-text-secondary">
-                      Amount ({scannedUniversal.currencyCode})
-                    </label>
-                    {scannedUniversal.isAmountLocked && (
-                      <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                        Fixed by merchant
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 px-4 min-h-[54px] rounded-2xl y2p-input">
-                    <span className="text-xl font-bold y2p-muted">
-                      {scannedUniversal.currencyCode === 'INR' ? '₹' : scannedUniversal.currencyCode}
-                    </span>
-                    <input
-                      id="universal-qr-amount"
-                      type="number"
-                      inputMode="decimal"
-                      min="1"
-                      step="any"
-                      readOnly={scannedUniversal.isAmountLocked}
-                      value={amountInput}
-                      onChange={(e) => {
-                        setAmountInput(e.target.value);
-                        setError(null);
-                      }}
-                      placeholder="0.00"
-                      className="flex-1 bg-transparent outline-none text-2xl font-extrabold y2p-text tabular-nums w-full read-only:opacity-80"
-                    />
-                  </div>
+              {/* Internal U2Pay Wallet Amount & Note (all QR standards) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="universal-qr-amount" className="text-xs font-semibold y2p-text-secondary">
+                    {scannedUniversal.isAmountLocked ? 'Pay Amount (Fixed)' : 'Enter Amount'}
+                  </label>
+                  <span className="text-[11px] y2p-muted tabular-nums">
+                    Wallet: <strong className="y2p-text">{formatMoney(balance, currency)}</strong>
+                  </span>
+                </div>
+                {scannedUniversal.currencyCode !== currency.code && (
+                  <p className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                    QR specifies {scannedUniversal.currencyCode}. Deduction is processed from your {currency.code} U2Pay Wallet balance.
+                  </p>
+                )}
+                <div className="flex items-center gap-2 px-4 min-h-[56px] rounded-2xl y2p-input transition-colors">
+                  <span className="text-2xl font-bold y2p-muted">
+                    {currency.symbol}
+                  </span>
                   <input
-                    type="text"
-                    maxLength={80}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Add payment note…"
-                    className="w-full min-h-[42px] px-3.5 rounded-2xl y2p-input outline-none text-xs y2p-text"
+                    id="universal-qr-amount"
+                    type="number"
+                    inputMode="decimal"
+                    min="1"
+                    max="100000"
+                    step="any"
+                    readOnly={scannedUniversal.isAmountLocked}
+                    value={amountInput}
+                    onChange={(e) => {
+                      setAmountInput(e.target.value);
+                      setError(null);
+                    }}
+                    placeholder="0.00"
+                    className="flex-1 bg-transparent outline-none text-2xl font-extrabold y2p-text placeholder:text-slate-300 dark:placeholder:text-slate-600 tabular-nums w-full read-only:opacity-80"
                   />
                 </div>
-              )}
-
-              {/* Static Card / EMVCo Merchant amount readout */}
-              {(scannedUniversal.route === 'bharatqr_card' || scannedUniversal.route === 'emvco_merchant') &&
-                scannedUniversal.amount !== undefined && (
-                  <div className="p-3 rounded-2xl y2p-soft flex items-center justify-between text-xs">
-                    <span className="y2p-muted font-medium">Embedded Amount</span>
-                    <span className="text-base font-black y2p-text tabular-nums">
-                      {scannedUniversal.currencyCode} {scannedUniversal.amount.toFixed(2)}
-                    </span>
-                  </div>
+                {((scannedUniversal.isAmountLocked && (scannedUniversal.amount ?? 0) > balance) ||
+                  (!scannedUniversal.isAmountLocked && parsedAmount > balance)) && (
+                  <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Insufficient U2Pay Wallet balance. Add money to pay this QR.</span>
+                  </p>
                 )}
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Add optional note…"
+                  className="w-full min-h-[42px] px-3.5 rounded-2xl y2p-input outline-none text-xs y2p-text placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                />
+              </div>
 
               {/* Expandable Raw Payload & TLV Inspector */}
               <div className="rounded-2xl border y2p-divider overflow-hidden">
@@ -1058,65 +1117,76 @@ export function QrScannerOverlay({
                 </p>
               )}
 
-              {/* Action Buttons Routed by Standard */}
+              {/* Action Buttons — Strictly Routed Through U2Pay Wallet */}
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleResetScan}
-                  className="min-h-[46px] px-4 rounded-2xl y2p-soft border y2p-text text-xs font-semibold cursor-pointer"
+                  className="min-h-[48px] px-4 rounded-2xl y2p-soft border y2p-text text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
                   Rescan
                 </button>
 
-                {scannedUniversal.route === 'upi_intent' || scannedUniversal.route === 'bharatqr_upi' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyValue(scannedUniversal.payeeVpa || scannedUniversal.raw, 'UPI ID')}
-                      className="min-h-[46px] px-3.5 rounded-2xl y2p-soft border y2p-text text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      aria-label="Copy UPI ID"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      {copiedLabel === 'UPI ID' ? 'Copied' : 'ID'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scannedUniversal.crc.present && !scannedUniversal.crc.valid}
-                      onClick={() => void handleOpenUpiPicker()}
-                      className="flex-1 min-h-[46px] rounded-2xl bg-[#10B981] hover:bg-emerald-500 disabled:bg-rose-500/40 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20 cursor-pointer"
-                    >
-                      {scannedUniversal.crc.present && !scannedUniversal.crc.valid ? (
-                        'Blocked (Invalid CRC-16)'
-                      ) : (
-                        <>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          Pay via UPI
-                        </>
-                      )}
-                    </button>
-                  </>
-                ) : (
+                {(scannedUniversal.payeeVpa || scannedUniversal.merchantId) && (
                   <button
                     type="button"
-                    disabled={scannedUniversal.crc.present && !scannedUniversal.crc.valid}
+                    disabled={submitting}
                     onClick={() =>
                       void handleCopyValue(
-                        scannedUniversal.transactionRef || scannedUniversal.merchantId || scannedUniversal.raw,
-                        'Reference'
+                        scannedUniversal.payeeVpa || scannedUniversal.merchantId || scannedUniversal.raw,
+                        scannedUniversal.payeeVpa ? 'UPI ID' : 'Merchant ID'
                       )
                     }
-                    className="flex-1 min-h-[46px] rounded-2xl bg-[#4F46E5] hover:bg-indigo-500 disabled:bg-rose-500/40 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[48px] px-3.5 rounded-2xl y2p-soft border y2p-text text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    aria-label={scannedUniversal.payeeVpa ? 'Copy UPI ID' : 'Copy Merchant ID'}
                   >
-                    {scannedUniversal.crc.present && !scannedUniversal.crc.valid ? (
-                      'Blocked (Invalid CRC-16)'
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        {copiedLabel === 'Reference' ? 'Copied!' : 'Copy Merchant Ref'}
-                      </>
-                    )}
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedLabel ? 'Copied' : 'ID'}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={
+                    submitting ||
+                    (scannedUniversal.crc.present && !scannedUniversal.crc.valid) ||
+                    ((scannedUniversal.isAmountLocked ? scannedUniversal.amount ?? 0 : parsedAmount) > balance)
+                  }
+                  onClick={() => void handleUniversalWalletPay()}
+                  className="flex-1 min-h-[48px] rounded-2xl bg-[#10B981] hover:bg-emerald-500 disabled:bg-rose-500/40 disabled:cursor-not-allowed active:scale-[0.99] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20 transition-all cursor-pointer"
+                >
+                  {scannedUniversal.crc.present && !scannedUniversal.crc.valid ? (
+                    'Blocked (Invalid CRC-16)'
+                  ) : submitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Paying…
+                    </>
+                  ) : (
+                    <>
+                      <Wallet className="w-3.5 h-3.5" />
+                      Pay{' '}
+                      {(scannedUniversal.isAmountLocked ? scannedUniversal.amount ?? 0 : parsedAmount) > 0 &&
+                      !Number.isNaN(scannedUniversal.isAmountLocked ? scannedUniversal.amount ?? 0 : parsedAmount)
+                        ? formatMoney(
+                            scannedUniversal.isAmountLocked
+                              ? scannedUniversal.amount ?? 0
+                              : parsedAmount,
+                            currency,
+                            {
+                              decimals:
+                                (scannedUniversal.isAmountLocked
+                                  ? scannedUniversal.amount ?? 0
+                                  : parsedAmount) % 1 === 0
+                                  ? 0
+                                  : 2,
+                            }
+                          )
+                        : 'from Wallet'}
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           </div>
@@ -1249,20 +1319,6 @@ export function QrScannerOverlay({
           )}
         </div>
       </div>
-
-      {scannedUniversal?.payeeVpa && (
-        <UpiAppPickerSheet
-          isOpen={showUpiAppPicker}
-          onClose={() => setShowUpiAppPicker(false)}
-          payeeName={scannedUniversal.payeeName}
-          payeeVpa={scannedUniversal.payeeVpa}
-          amount={upiSheetAmount}
-          currencyCode={scannedUniversal.currencyCode}
-          note={note.trim() || scannedUniversal.note}
-          transactionRef={scannedUniversal.transactionRef}
-          merchantCategoryCode={scannedUniversal.merchantCategoryCode}
-        />
-      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Download,
   ExternalLink,
   Headphones,
   History,
@@ -23,7 +24,7 @@ import type { AppTheme, UserProfile, UserRole } from '../types/wallet';
 
 export const DEFAULT_CONTACT_US_URL =
   (import.meta.env.VITE_CONTACT_US_URL as string | undefined)?.trim() ||
-  'https://u2pay.app/contact';
+  'https://wa.me/919644569309';
 
 interface SideDrawerProps {
   isOpen: boolean;
@@ -37,6 +38,7 @@ interface SideDrawerProps {
   onOpenCommunityPocket: () => void;
   onOpenSavedItems: () => void;
   onOpenShareApp: () => void;
+  onOpenInstallApp?: () => void;
   onOpenHistory: () => void;
   onOpenFeedback: () => void;
   onOpenSecurity: () => void;
@@ -86,6 +88,7 @@ export function SideDrawer({
   onOpenCommunityPocket,
   onOpenSavedItems,
   onOpenShareApp,
+  onOpenInstallApp,
   onOpenHistory,
   onOpenFeedback,
   onOpenSecurity,
@@ -391,6 +394,36 @@ export function SideDrawer({
               <ChevronRight className="w-4 h-4 y2p-muted group-hover:text-amber-600 transition-colors shrink-0" />
             </button>
 
+            {/* 3b. Download App to Phone */}
+            {onOpenInstallApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenInstallApp();
+                }}
+                className="w-full min-h-[60px] px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-left y2p-card y2p-card-interactive active:scale-[0.98] transition-all group border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-500/10"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Download className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold y2p-text flex items-center gap-1.5">
+                      <span>Download App</span>
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                        Phone
+                      </span>
+                    </p>
+                    <p className="text-xs y2p-muted truncate">
+                      Install to home screen or get Android APK
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 y2p-muted group-hover:text-emerald-600 transition-colors shrink-0" />
+              </button>
+            )}
+
             {/* 4. Share App */}
             <button
               type="button"
@@ -475,7 +508,7 @@ export function SideDrawer({
                 <div className="min-w-0">
                   <p className="text-sm font-bold y2p-text">Contact Us</p>
                   <p className="text-xs y2p-muted truncate">
-                    Visit U2Pay support portal
+                    Chat on WhatsApp
                   </p>
                 </div>
               </div>

@@ -52,6 +52,7 @@ export type ActiveModal =
   | 'community_pocket'
   | 'saved_items'
   | 'share_app'
+  | 'install_app'
   | 'feedback'
   | 'allocate_float'
   | 'onboard_retailer'
@@ -136,7 +137,7 @@ export interface AppFeedbackRecord {
   createdAt: string;
 }
 
-export type ReceiptStatus = 'Completed' | 'Pending' | 'Failed' | 'Sent' | 'Paid';
+export type ReceiptStatus = 'Completed' | 'Success' | 'Pending' | 'Failed' | 'Sent' | 'Paid';
 
 export interface ReceiptRecord {
   id: string;
@@ -154,6 +155,10 @@ export interface ReceiptRecord {
   gatewayPaymentId?: string;
   meta?: Array<{ label: string; value: string }>;
   tableName?: TransactionTableName;
+  reevaluateAtMs?: number;
+  reevaluatedAtMs?: number;
+  technicalErrorCode?: string;
+  refunded?: boolean;
 }
 
 export type TransactionTableName =
@@ -189,6 +194,10 @@ export interface TableTransactionRecord {
   operator?: string;
   circle?: string;
   planLabel?: string;
+  reevaluateAtMs?: number;
+  reevaluatedAtMs?: number;
+  technicalErrorCode?: string;
+  refunded?: boolean;
   billerName?: string;
   billerId?: string;
   consumerId?: string;

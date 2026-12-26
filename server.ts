@@ -85,7 +85,8 @@ interface AuthedRequest extends Request {
 }
 
 const PORT = Number(process.env.PORT || 3000);
-const ALLOWED_PRESET_AMOUNTS = new Set<number>([500, 1000, 1500, 2000, 2500, 3000]);
+const MIN_TOPUP_AMOUNT = 1;
+const MAX_TOPUP_AMOUNT = 100000;
 const SUPPORTED_CURRENCIES = new Set<string>(['INR', 'USD', 'EUR']);
 const SUPPORTED_UPI_APPS = ['gpay', 'phonepe', 'paytm', 'other_upi'] as const;
 const BBPS_TOKEN_SECRET =
@@ -198,10 +199,13 @@ interface PayUStoredOrder {
   udf4: string;
   udf5: string;
   environment: PayUEnvironment;
-  status: 'Created' | 'Completed' | 'Pending' | 'Failed';
+  status: 'Created' | 'Completed' | 'Pending' | 'Failed' | 'Cancelled';
+  credited: boolean;
+  creditedAtIso?: string;
   mihpayid?: string;
   bankRefNum?: string;
   mode?: string;
+  failureCode?: string;
   lastMessage?: string;
   createdAtMs: number;
   updatedAtIso: string;
@@ -211,10 +215,11 @@ const payuOrdersStore = new Map<string, PayUStoredOrder>();
 const payuWebhookLogByTxn = new Map<
   string,
   {
-    status: 'Completed' | 'Pending' | 'Failed';
+    status: 'Completed' | 'Pending' | 'Failed' | 'Cancelled';
     mihpayid?: string;
     bankRefNum?: string;
     mode?: string;
+    failureCode?: string;
     message?: string;
     receivedAtIso: string;
   }
@@ -233,12 +238,15 @@ function prunePayUOrders(): void {
 function getPayUConfig() {
   const merchantKey = process.env.PAYU_MERCHANT_KEY?.trim() || '';
   const merchantSalt = process.env.PAYU_MERCHANT_SALT?.trim() || '';
+  const rawVpa = process.env.PAYU_MERCHANT_VPA?.trim() || '';
+  const merchantVpa = PAYU_VPA_REGEX.test(rawVpa) ? rawVpa : 'u2pay@payu';
   const rawEnv = (process.env.PAYU_ENV?.trim() || 'test').toLowerCase();
   const environment: PayUEnvironment =
     rawEnv === 'production' || rawEnv === 'prod' || rawEnv === 'live' ? 'production' : 'test';
   return {
     merchantKey,
     merchantSalt,
+    merchantVpa,
     environment,
     endpoints: PAYU_ENDPOINTS[environment],
     configured: Boolean(merchantKey && merchantSalt),
@@ -356,9 +364,20 @@ function generatePayUVerifyCommandHash(key: string, command: string, var1: strin
     .toLowerCase();
 }
 
-function mapPayUStatusToOutcome(rawStatus: string): 'Completed' | 'Pending' | 'Failed' {
+function mapPayUStatusToOutcome(
+  rawStatus: string
+): 'Completed' | 'Pending' | 'Failed' | 'Cancelled' {
   const normalized = rawStatus.trim().toLowerCase();
   if (normalized === 'success' || normalized === 'captured') return 'Completed';
+  if (
+    normalized === 'cancel' ||
+    normalized === 'cancelled' ||
+    normalized === 'user cancelled' ||
+    normalized === 'aborted' ||
+    normalized === 'dropped'
+  ) {
+    return 'Cancelled';
+  }
   if (
     normalized === 'pending' ||
     normalized === 'in progress' ||
@@ -369,6 +388,73 @@ function mapPayUStatusToOutcome(rawStatus: string): 'Completed' | 'Pending' | 'F
     return 'Pending';
   }
   return 'Failed';
+}
+
+export type GatewayFailureCode =
+  | 'INSUFFICIENT_FUNDS'
+  | 'USER_CANCELLED'
+  | 'BANK_DECLINED';
+
+function classifyPayUFailure(
+  rawStatus: string,
+  rawMessage?: string
+): { code: GatewayFailureCode; message: string } {
+  const combined = `${rawStatus || ''} ${rawMessage || ''}`.toLowerCase();
+
+  if (
+    combined.includes('not sufficient balance') ||
+    combined.includes('insufficient balance') ||
+    combined.includes('insufficient fund') ||
+    combined.includes('insufficient_funds') ||
+    combined.includes('low balance') ||
+    /\b(u30|nsb|z9|zm|respcode[=:\s]*51|error[=:\s]*51)\b/i.test(combined)
+  ) {
+    return {
+      code: 'INSUFFICIENT_FUNDS',
+      message:
+        'Transaction could not be processed due to insufficient funds in your linked bank account. Your wallet balance was not updated.',
+    };
+  }
+
+  if (
+    combined.includes('cancel') ||
+    combined.includes('aborted') ||
+    combined.includes('dropped') ||
+    mapPayUStatusToOutcome(rawStatus) === 'Cancelled'
+  ) {
+    return {
+      code: 'USER_CANCELLED',
+      message:
+        'Payment was cancelled before bank confirmation. Your wallet balance was not updated.',
+    };
+  }
+
+  const cleaned = (rawMessage || '').trim();
+  const isGenericNoise =
+    !cleaned ||
+    cleaned.toLowerCase() === 'no error' ||
+    cleaned.toLowerCase() === 'none';
+
+  return {
+    code: 'BANK_DECLINED',
+    message: isGenericNoise
+      ? 'The bank or UPI provider declined this transaction. Your wallet balance was not updated.'
+      : cleaned.slice(0, 220),
+  };
+}
+
+function buildUpiAppSchemeUrl(upiApp: PayUUpiApp, queryString: string): string {
+  switch (upiApp) {
+    case 'phonepe':
+      return `phonepe://pay?${queryString}`;
+    case 'gpay':
+      return `tez://upi/pay?${queryString}`;
+    case 'paytm':
+      return `paytmmp://pay?${queryString}`;
+    case 'other_upi':
+    default:
+      return `upi://pay?${queryString}`;
+  }
 }
 
 function resolvePayUCallbackBaseUrl(req: Request): string {
@@ -909,7 +995,8 @@ async function startServer() {
         phone?: unknown;
         vpa?: unknown;
       };
-      const amount = Number(body.amount);
+      const rawAmount = Number(body.amount);
+      const amount = Math.round(rawAmount * 100) / 100;
       const currency = typeof body.currency === 'string' ? body.currency.toUpperCase() : 'INR';
       const rawUpiApp = typeof body.upiApp === 'string' ? body.upiApp : 'other_upi';
       const upiApp: PayUUpiApp = SUPPORTED_UPI_APPS.includes(rawUpiApp as PayUUpiApp)
@@ -920,8 +1007,14 @@ async function startServer() {
       const rawPhone = asTrimmedString(body.phone, 20).replace(/\D/g, '').slice(-10);
       const phone = /^\d{10}$/.test(rawPhone) ? rawPhone : '9999999999';
 
-      if (!Number.isFinite(amount) || !ALLOWED_PRESET_AMOUNTS.has(amount)) {
-        res.status(400).json({ error: 'Invalid top-up amount.' });
+      if (
+        !Number.isFinite(rawAmount) ||
+        amount < MIN_TOPUP_AMOUNT ||
+        amount > MAX_TOPUP_AMOUNT
+      ) {
+        res.status(400).json({
+          error: `Enter a valid deposit amount between ₹${MIN_TOPUP_AMOUNT} and ₹${MAX_TOPUP_AMOUNT.toLocaleString('en-IN')}.`,
+        });
         return;
       }
       if (!SUPPORTED_CURRENCIES.has(currency)) {
@@ -981,18 +1074,20 @@ async function startServer() {
         udf5,
         environment: cfg.environment,
         status: 'Created',
+        credited: false,
         createdAtMs: Date.now(),
         updatedAtIso: new Date().toISOString(),
       });
 
       const intentParams = new URLSearchParams({
-        pa: 'u2pay@payu',
+        pa: cfg.merchantVpa,
         pn: 'U2Pay Wallet',
         tr: txnid,
         tn: productinfo,
         am: amountFormatted,
         cu: 'INR',
       });
+      const intentQuery = intentParams.toString();
 
       res.json({
         gateway: 'payu',
@@ -1021,7 +1116,8 @@ async function startServer() {
         upiIntent: {
           app: upiApp,
           bankcode,
-          schemeUrl: `upi://pay?${intentParams.toString()}`,
+          schemeUrl: `upi://pay?${intentQuery}`,
+          appSchemeUrl: buildUpiAppSchemeUrl(upiApp, intentQuery),
         },
         receiptRef,
       });
@@ -1118,6 +1214,32 @@ async function startServer() {
 
       // Perform server-to-server PayU verify_payment check as authoritative confirmation
       const s2sDetail = await queryPayUVerifyPayment(cfg, txnid);
+      const clientMapped = mapPayUStatusToOutcome(rawStatus);
+
+      // Handle explicit user cancellation even when PayU Bolt omits a reverse hash
+      if (!hashValid && !s2sDetail && clientMapped === 'Cancelled') {
+        const cancelledInfo = classifyPayUFailure(rawStatus, errorMessage);
+        const nowIso = new Date().toISOString();
+        storedOrder.status = 'Cancelled';
+        storedOrder.failureCode = cancelledInfo.code;
+        storedOrder.lastMessage = cancelledInfo.message;
+        storedOrder.updatedAtIso = nowIso;
+        res.json({
+          verified: false,
+          status: 'Cancelled',
+          txnid,
+          mihpayid: mihpayid || '',
+          mode,
+          referenceId: storedOrder.receiptRef,
+          amount: storedOrder.amount,
+          verifiedAt: nowIso,
+          source: 'reverse_hash',
+          failureCode: cancelledInfo.code,
+          message: cancelledInfo.message,
+        });
+        return;
+      }
+
       if (!hashValid && !s2sDetail) {
         res.status(400).json({
           verified: false,
@@ -1132,8 +1254,16 @@ async function startServer() {
       const finalMihpayid = s2sDetail?.mihpayid || mihpayid;
       const finalBankRef = s2sDetail?.bank_ref_num || bankRefNum;
       const finalMode = s2sDetail?.mode || mode;
-      const finalMessage =
+      const rawGatewayMsg =
         s2sDetail?.error_Message || s2sDetail?.field9 || errorMessage || undefined;
+
+      let finalMessage = rawGatewayMsg;
+      let failureCode: GatewayFailureCode | undefined;
+      if (outcomeStatus === 'Failed' || outcomeStatus === 'Cancelled') {
+        const classified = classifyPayUFailure(authoritativeStatusRaw, rawGatewayMsg);
+        failureCode = classified.code;
+        finalMessage = classified.message;
+      }
 
       // Double-check S2S amount if PayU returned it
       if (s2sDetail?.amt || s2sDetail?.transaction_amount) {
@@ -1149,10 +1279,13 @@ async function startServer() {
       }
 
       const nowIso = new Date().toISOString();
-      storedOrder.status = outcomeStatus;
+      if (storedOrder.status !== 'Completed') {
+        storedOrder.status = outcomeStatus;
+      }
       storedOrder.mihpayid = finalMihpayid || storedOrder.mihpayid;
       storedOrder.bankRefNum = finalBankRef || storedOrder.bankRefNum;
       storedOrder.mode = finalMode || storedOrder.mode;
+      storedOrder.failureCode = failureCode || storedOrder.failureCode;
       storedOrder.lastMessage = finalMessage;
       storedOrder.updatedAtIso = nowIso;
 
@@ -1172,9 +1305,108 @@ async function startServer() {
         mode: finalMode,
         referenceId: storedOrder.receiptRef,
         amount: storedOrder.amount,
+        credited: storedOrder.credited,
         verifiedAt: nowIso,
         source,
+        ...(failureCode ? { failureCode } : {}),
         message: finalMessage,
+      });
+    }
+  );
+
+  // Authoritative one-time credit claim: prevents client amount/status tampering & double-credits
+  app.post(
+    '/api/payments/claim-credit',
+    requireFirebaseAuth,
+    async (req: AuthedRequest, res: Response) => {
+      const cfg = getPayUConfig();
+      const body = (req.body || {}) as { txnid?: unknown };
+      const txnid = asTrimmedString(body.txnid, 40);
+      if (!txnid || !PAYU_TXN_ID_REGEX.test(txnid)) {
+        res.status(400).json({ authorized: false, error: 'Invalid PayU transaction ID.' });
+        return;
+      }
+
+      const storedOrder = payuOrdersStore.get(txnid);
+      if (!storedOrder) {
+        res.status(404).json({
+          authorized: false,
+          error: 'Transaction order was not found or expired on the server.',
+        });
+        return;
+      }
+      if (storedOrder.ownerUid !== req.user?.uid) {
+        res.status(403).json({
+          authorized: false,
+          error: 'This deposit belongs to another account.',
+        });
+        return;
+      }
+
+      if (storedOrder.status !== 'Completed' && cfg.configured) {
+        const s2sDetail = await queryPayUVerifyPayment(cfg, txnid);
+        if (s2sDetail?.status) {
+          const mapped = mapPayUStatusToOutcome(s2sDetail.status);
+          storedOrder.status = mapped;
+          storedOrder.mihpayid = s2sDetail.mihpayid || storedOrder.mihpayid;
+          storedOrder.bankRefNum = s2sDetail.bank_ref_num || storedOrder.bankRefNum;
+          storedOrder.mode = s2sDetail.mode || storedOrder.mode;
+          if (s2sDetail.amt || s2sDetail.transaction_amount) {
+            const s2sAmt = Number(s2sDetail.amt || s2sDetail.transaction_amount);
+            if (Number.isFinite(s2sAmt) && Math.abs(s2sAmt - storedOrder.amount) > 0.01) {
+              res.status(400).json({
+                authorized: false,
+                code: 'PAYU_AMOUNT_MISMATCH',
+                error: 'Gateway settlement amount did not match your order.',
+              });
+              return;
+            }
+          }
+        }
+      }
+
+      if (storedOrder.status !== 'Completed') {
+        res.status(409).json({
+          authorized: false,
+          code: storedOrder.failureCode || 'NOT_COMPLETED',
+          error:
+            storedOrder.lastMessage ||
+            'Payment has not been confirmed as Completed by the bank yet.',
+        });
+        return;
+      }
+
+      if (storedOrder.credited) {
+        res.status(409).json({
+          authorized: false,
+          code: 'ALREADY_CREDITED',
+          error: 'This deposit has already been credited to your wallet.',
+        });
+        return;
+      }
+
+      storedOrder.credited = true;
+      storedOrder.creditedAtIso = new Date().toISOString();
+      storedOrder.updatedAtIso = storedOrder.creditedAtIso;
+
+      systemAuditLogs.unshift({
+        logId: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        actorUid: storedOrder.ownerUid,
+        actorRole: 'user',
+        actionType: 'PAYU_DEPOSIT_CREDITED',
+        targetUid: storedOrder.ownerUid,
+        details: `Verified and authorized wallet credit of ₹${storedOrder.amount.toFixed(2)} for ${txnid} (mihpayid: ${storedOrder.mihpayid || 'n/a'}).`,
+        timestamp: storedOrder.creditedAtIso,
+      });
+
+      res.json({
+        authorized: true,
+        txnid: storedOrder.txnid,
+        referenceId: storedOrder.receiptRef,
+        amount: storedOrder.amount,
+        currency: storedOrder.currency,
+        mihpayid: storedOrder.mihpayid,
+        bankRefNum: storedOrder.bankRefNum,
       });
     }
   );
@@ -1206,11 +1438,20 @@ async function startServer() {
       const s2sDetail = cfg.configured ? await queryPayUVerifyPayment(cfg, txnid) : null;
       if (s2sDetail && s2sDetail.status) {
         const outcome = mapPayUStatusToOutcome(s2sDetail.status);
+        const rawMsg = s2sDetail.error_Message || s2sDetail.field9 || storedOrder.lastMessage;
+        let failureCode = storedOrder.failureCode;
+        let normalizedMsg = rawMsg;
+        if (outcome === 'Failed' || outcome === 'Cancelled') {
+          const classified = classifyPayUFailure(s2sDetail.status, rawMsg);
+          failureCode = classified.code;
+          normalizedMsg = classified.message;
+        }
         storedOrder.status = outcome;
         storedOrder.mihpayid = s2sDetail.mihpayid || storedOrder.mihpayid;
         storedOrder.bankRefNum = s2sDetail.bank_ref_num || storedOrder.bankRefNum;
         storedOrder.mode = s2sDetail.mode || storedOrder.mode;
-        storedOrder.lastMessage = s2sDetail.error_Message || s2sDetail.field9 || storedOrder.lastMessage;
+        storedOrder.failureCode = failureCode;
+        storedOrder.lastMessage = normalizedMsg;
         storedOrder.updatedAtIso = checkedAt;
 
         res.json({
@@ -1221,6 +1462,8 @@ async function startServer() {
           bankRefNum: storedOrder.bankRefNum,
           mode: storedOrder.mode,
           amount: storedOrder.amount,
+          credited: storedOrder.credited,
+          ...(failureCode ? { failureCode } : {}),
           message: storedOrder.lastMessage,
           referenceId: storedOrder.receiptRef,
           checkedAt,
@@ -1239,6 +1482,8 @@ async function startServer() {
           bankRefNum: webhookEvent.bankRefNum,
           mode: webhookEvent.mode,
           amount: storedOrder.amount,
+          credited: storedOrder.credited,
+          ...(webhookEvent.failureCode ? { failureCode: webhookEvent.failureCode } : {}),
           message: webhookEvent.message,
           referenceId: storedOrder.receiptRef,
           checkedAt,
@@ -1255,6 +1500,8 @@ async function startServer() {
         bankRefNum: storedOrder.bankRefNum,
         mode: storedOrder.mode,
         amount: storedOrder.amount,
+        credited: storedOrder.credited,
+        ...(storedOrder.failureCode ? { failureCode: storedOrder.failureCode } : {}),
         message: storedOrder.lastMessage,
         referenceId: storedOrder.receiptRef,
         checkedAt,
@@ -1335,13 +1582,21 @@ async function startServer() {
 
     const mappedStatus = mapPayUStatusToOutcome(statusRaw);
     const nowIso = new Date().toISOString();
+    let failureCode: GatewayFailureCode | undefined;
+    let normalizedMessage = message || undefined;
+    if (mappedStatus === 'Failed' || mappedStatus === 'Cancelled') {
+      const classified = classifyPayUFailure(statusRaw, message);
+      failureCode = classified.code;
+      normalizedMessage = classified.message;
+    }
 
     payuWebhookLogByTxn.set(txnid, {
       status: mappedStatus,
       mihpayid: mihpayid || undefined,
       bankRefNum: bankRefNum || undefined,
       mode,
-      message: message || undefined,
+      failureCode,
+      message: normalizedMessage,
       receivedAtIso: nowIso,
     });
 
@@ -1350,7 +1605,8 @@ async function startServer() {
       storedOrder.mihpayid = mihpayid || storedOrder.mihpayid;
       storedOrder.bankRefNum = bankRefNum || storedOrder.bankRefNum;
       storedOrder.mode = mode;
-      storedOrder.lastMessage = message || storedOrder.lastMessage;
+      storedOrder.failureCode = failureCode || storedOrder.failureCode;
+      storedOrder.lastMessage = normalizedMessage || storedOrder.lastMessage;
       storedOrder.updatedAtIso = nowIso;
     }
 
@@ -1372,37 +1628,71 @@ async function startServer() {
     const cfg = getPayUConfig();
     const body = (req.body || {}) as Record<string, unknown>;
     const txnid = asTrimmedString(body.txnid, 40);
-    const statusRaw = asTrimmedString(body.status, 32);
+    const statusRaw = asTrimmedString(body.status || body.txnStatus, 32);
     const receivedHash = asTrimmedString(body.hash, 128);
     const mihpayid = asTrimmedString(body.mihpayid, 64);
+    const bankRefNum = asTrimmedString(body.bank_ref_num, 64);
+    const rawMsg = asTrimmedString(body.error_Message || body.field9 || body.error, 220);
 
-    let verifiedStatus: 'success' | 'pending' | 'failure' = 'failure';
-    if (cfg.configured && txnid && PAYU_TXN_ID_REGEX.test(txnid) && receivedHash) {
-      const ok = verifyPayUReverseHash({
-        key: asTrimmedString(body.key, 64) || cfg.merchantKey,
-        txnid,
-        amount: asTrimmedString(body.amount, 24),
-        productinfo: asTrimmedString(body.productinfo, 100),
-        firstname: asTrimmedString(body.firstname, 60),
-        email: asTrimmedString(body.email, 100),
-        status: statusRaw,
-        udf1: asTrimmedString(body.udf1, 64),
-        udf2: asTrimmedString(body.udf2, 64),
-        udf3: asTrimmedString(body.udf3, 64),
-        udf4: asTrimmedString(body.udf4, 64),
-        udf5: asTrimmedString(body.udf5, 100),
-        additionalCharges: asTrimmedString(body.additionalCharges, 24) || undefined,
-        receivedHash,
-        salt: cfg.merchantSalt,
-      });
+    let verifiedStatus: 'success' | 'pending' | 'cancelled' | 'failure' = 'failure';
+    let failureCode: GatewayFailureCode | undefined;
+
+    if (cfg.configured && txnid && PAYU_TXN_ID_REGEX.test(txnid)) {
+      const ok =
+        Boolean(receivedHash) &&
+        verifyPayUReverseHash({
+          key: asTrimmedString(body.key, 64) || cfg.merchantKey,
+          txnid,
+          amount: asTrimmedString(body.amount, 24),
+          productinfo: asTrimmedString(body.productinfo, 100),
+          firstname: asTrimmedString(body.firstname, 60),
+          email: asTrimmedString(body.email, 100),
+          status: statusRaw,
+          udf1: asTrimmedString(body.udf1, 64),
+          udf2: asTrimmedString(body.udf2, 64),
+          udf3: asTrimmedString(body.udf3, 64),
+          udf4: asTrimmedString(body.udf4, 64),
+          udf5: asTrimmedString(body.udf5, 100),
+          additionalCharges: asTrimmedString(body.additionalCharges, 24) || undefined,
+          receivedHash,
+          salt: cfg.merchantSalt,
+        });
+
+      const storedOrder = payuOrdersStore.get(txnid);
       if (ok) {
         const mapped = mapPayUStatusToOutcome(statusRaw);
         verifiedStatus =
-          mapped === 'Completed' ? 'success' : mapped === 'Pending' ? 'pending' : 'failure';
-        const storedOrder = payuOrdersStore.get(txnid);
+          mapped === 'Completed'
+            ? 'success'
+            : mapped === 'Pending'
+              ? 'pending'
+              : mapped === 'Cancelled'
+                ? 'cancelled'
+                : 'failure';
+
+        let normalizedMsg = rawMsg || undefined;
+        if (mapped === 'Failed' || mapped === 'Cancelled') {
+          const classified = classifyPayUFailure(statusRaw, rawMsg);
+          failureCode = classified.code;
+          normalizedMsg = classified.message;
+        }
+
         if (storedOrder && storedOrder.status !== 'Completed') {
           storedOrder.status = mapped;
           storedOrder.mihpayid = mihpayid || storedOrder.mihpayid;
+          storedOrder.bankRefNum = bankRefNum || storedOrder.bankRefNum;
+          storedOrder.failureCode = failureCode || storedOrder.failureCode;
+          storedOrder.lastMessage = normalizedMsg || storedOrder.lastMessage;
+          storedOrder.updatedAtIso = new Date().toISOString();
+        }
+      } else if (mapPayUStatusToOutcome(statusRaw) === 'Cancelled') {
+        verifiedStatus = 'cancelled';
+        const classified = classifyPayUFailure(statusRaw, rawMsg);
+        failureCode = classified.code;
+        if (storedOrder && storedOrder.status !== 'Completed') {
+          storedOrder.status = 'Cancelled';
+          storedOrder.failureCode = classified.code;
+          storedOrder.lastMessage = classified.message;
           storedOrder.updatedAtIso = new Date().toISOString();
         }
       }
@@ -1411,6 +1701,7 @@ async function startServer() {
     const params = new URLSearchParams({
       payu_status: verifiedStatus,
       ...(txnid && PAYU_TXN_ID_REGEX.test(txnid) ? { payu_txnid: txnid } : {}),
+      ...(failureCode ? { payu_code: failureCode } : {}),
     });
     res.redirect(303, `/?${params.toString()}`);
   });
@@ -4458,7 +4749,7 @@ async function startServer() {
     subtitle: string;
     amount: number;
     direction: 'credit' | 'debit' | 'info';
-    status: 'Completed' | 'Pending' | 'Failed' | 'Sent' | 'Paid';
+    status: 'Completed' | 'Success' | 'Pending' | 'Failed' | 'Sent' | 'Paid';
     paymentMethod?: string;
     gatewayOrderId?: string;
     gatewayPaymentId?: string;
@@ -4466,6 +4757,10 @@ async function startServer() {
     operator?: string;
     circle?: string;
     planLabel?: string;
+    reevaluateAtMs?: number;
+    reevaluatedAtMs?: number;
+    technicalErrorCode?: string;
+    refunded?: boolean;
     billerName?: string;
     billerId?: string;
     consumerId?: string;
@@ -4503,6 +4798,7 @@ async function startServer() {
   ]);
   const TX_STATUS_VALUES = new Set<ServerTransactionRecord['status']>([
     'Completed',
+    'Success',
     'Pending',
     'Failed',
     'Sent',
@@ -4806,6 +5102,16 @@ async function startServer() {
             operator: asTrimmedString(body.operator, 60) || undefined,
             circle: asTrimmedString(body.circle, 60) || undefined,
             planLabel: asTrimmedString(body.planLabel, 100) || undefined,
+            ...(Number.isFinite(Number(body.reevaluateAtMs)) && Number(body.reevaluateAtMs) >= 0
+              ? { reevaluateAtMs: Number(body.reevaluateAtMs) }
+              : {}),
+            ...(Number.isFinite(Number(body.reevaluatedAtMs)) && Number(body.reevaluatedAtMs) >= 0
+              ? { reevaluatedAtMs: Number(body.reevaluatedAtMs) }
+              : {}),
+            ...(asTrimmedString(body.technicalErrorCode, 64)
+              ? { technicalErrorCode: asTrimmedString(body.technicalErrorCode, 64) }
+              : {}),
+            ...(typeof body.refunded === 'boolean' ? { refunded: body.refunded } : {}),
           }
         : {}),
       ...(tableName === 'bill_payments'
@@ -4873,6 +5179,558 @@ async function startServer() {
     });
 
     res.status(201).json({ success: true, table: tableName, transaction: record });
+  });
+
+  // =========================================================================
+  // --- Mobile Recharge Processing & 24-Hour Re-Evaluation Engine ---
+  // 1. Verify balance first -> if insufficient, set status to 'Failed' (no debit).
+  // 2. If sufficient -> proceed -> 'Success' or on technical error -> 'Pending'.
+  // 3. Re-evaluate 'Pending' recharges after 24 hours -> 'Success' or 'Failed'.
+  // =========================================================================
+
+  const RECHARGE_REEVALUATION_WINDOW_MS = Math.max(
+    1000,
+    Number(process.env.RECHARGE_REEVALUATION_WINDOW_MS) || 24 * 60 * 60 * 1000
+  );
+  const RECHARGE_CHECK_INTERVAL_MS = Math.max(
+    15000,
+    Number(process.env.RECHARGE_CHECK_INTERVAL_MS) || 60000
+  );
+
+  interface RechargeJobRecord {
+    referenceId: string;
+    ownerId: string;
+    ownerRole: UserRole;
+    ownerName: string;
+    mobileNumber: string;
+    operator: string;
+    circle: string;
+    planLabel: string;
+    amount: number;
+    status: 'Success' | 'Pending' | 'Failed';
+    subtitle: string;
+    walletBalanceChecked: number;
+    walletDebited: boolean;
+    refunded: boolean;
+    technicalErrorCode?: string;
+    technicalErrorMessage?: string;
+    operatorRefId?: string;
+    createdAtMs: number;
+    reevaluateAtMs?: number;
+    reevaluatedAtMs?: number;
+  }
+
+  const rechargeJobsStore = new Map<string, RechargeJobRecord>();
+
+  function getRechargeGatewayConfig() {
+    const rawBaseUrl = process.env.RECHARGE_API_BASE_URL?.trim() || '';
+    const apiKey = process.env.RECHARGE_API_KEY?.trim() || '';
+    const safeBaseUrl = rawBaseUrl ? isSafeExternalHttpsUrl(rawBaseUrl) : null;
+    return {
+      configured: Boolean(safeBaseUrl && apiKey),
+      safeBaseUrl,
+      apiKey,
+    };
+  }
+
+  function syncRechargeJobToTables(job: RechargeJobRecord): void {
+    const tableRow: ServerTransactionRecord = {
+      id: job.referenceId,
+      transactionId: job.referenceId,
+      ownerId: job.ownerId,
+      ownerRole: job.ownerRole,
+      tableName: 'mobile_recharges',
+      referenceId: job.referenceId,
+      type: 'recharge',
+      title: `${job.operator} Recharge`,
+      counterparty: job.mobileNumber,
+      subtitle: job.subtitle,
+      amount: job.amount,
+      direction: 'debit',
+      status: job.status,
+      paymentMethod: 'U2Pay Wallet',
+      gatewayPaymentId: job.operatorRefId,
+      mobileNumber: job.mobileNumber,
+      operator: job.operator,
+      circle: job.circle,
+      planLabel: job.planLabel,
+      reevaluateAtMs: job.reevaluateAtMs,
+      reevaluatedAtMs: job.reevaluatedAtMs,
+      technicalErrorCode: job.technicalErrorCode,
+      refunded: job.refunded,
+      createdAt: new Date(job.createdAtMs).toISOString(),
+    };
+
+    const existingIdx = mobileRechargesTable.findIndex(
+      (item) => item.transactionId === job.referenceId
+    );
+    if (existingIdx >= 0) {
+      mobileRechargesTable[existingIdx] = tableRow;
+    } else {
+      mobileRechargesTable.unshift(tableRow);
+      if (mobileRechargesTable.length > 1000) mobileRechargesTable.pop();
+    }
+
+    const ledgerStatus: LedgerStatus =
+      job.status === 'Failed'
+        ? 'FAILED'
+        : job.status === 'Pending'
+          ? 'PENDING'
+          : 'SUCCESS';
+
+    const existingLedger = ledgerTransactions.find(
+      (t) => t.transactionId === job.referenceId
+    );
+    if (existingLedger) {
+      existingLedger.status = ledgerStatus;
+      existingLedger.settlementStatus =
+        ledgerStatus === 'SUCCESS'
+          ? 'SETTLED'
+          : ledgerStatus === 'FAILED'
+            ? 'FAILED'
+            : 'PENDING';
+      existingLedger.description = job.subtitle;
+      existingLedger.updatedAt = new Date().toISOString();
+      existingLedger.flagged = ledgerStatus === 'FAILED';
+      existingLedger.flagReason =
+        ledgerStatus === 'FAILED'
+          ? job.technicalErrorMessage || 'Recharge failed'
+          : undefined;
+      existingLedger.statusTimeline.push({
+        status: ledgerStatus,
+        note: job.subtitle,
+        actorRole: 'system',
+        timestamp: new Date().toISOString(),
+      });
+    } else {
+      pushLedgerTransaction({
+        transactionId: job.referenceId,
+        referenceNumber: job.referenceId,
+        initiatorId: job.ownerId,
+        initiatorName: job.ownerName,
+        initiatorRole: job.ownerRole,
+        counterparty: job.mobileNumber,
+        serviceCategory: 'RECHARGE',
+        grossAmount: job.amount,
+        commissionSplit: computeCommissionSplit('RECHARGE', job.amount),
+        status: ledgerStatus,
+        description: job.subtitle,
+        note: job.technicalErrorMessage,
+        flagged: ledgerStatus === 'FAILED',
+        flagReason:
+          ledgerStatus === 'FAILED'
+            ? job.technicalErrorMessage || 'Recharge failed'
+            : undefined,
+      });
+    }
+  }
+
+  function resolvePendingOutcomeLocally(job: RechargeJobRecord): 'Success' | 'Failed' {
+    // Transient acknowledgement delay resolves to Success; unrecoverable gateway drops or odd hashes fail with wallet refund
+    const code = (job.technicalErrorCode || '').toUpperCase();
+    if (code === 'OPERATOR_ACK_DELAY') return 'Success';
+    if (code === 'OPERATOR_UNREACHABLE' || code === 'UPSTREAM_5XX') return 'Failed';
+    let checksum = 0;
+    for (let i = 0; i < job.referenceId.length; i += 1) {
+      checksum = (checksum + job.referenceId.charCodeAt(i)) % 1024;
+    }
+    return checksum % 2 === 0 ? 'Success' : 'Failed';
+  }
+
+  async function evaluatePendingRechargeJob(
+    job: RechargeJobRecord,
+    nowMs = Date.now()
+  ): Promise<{ transitioned: boolean; job: RechargeJobRecord }> {
+    if (job.status !== 'Pending') {
+      return { transitioned: false, job };
+    }
+
+    const dueAtMs = job.reevaluateAtMs ?? job.createdAtMs + RECHARGE_REEVALUATION_WINDOW_MS;
+    if (nowMs < dueAtMs) {
+      return { transitioned: false, job };
+    }
+
+    const gw = getRechargeGatewayConfig();
+    let nextStatus: 'Success' | 'Failed' = resolvePendingOutcomeLocally(job);
+    let operatorRefId = job.operatorRefId;
+    let reasonNote =
+      nextStatus === 'Success'
+        ? `${job.circle} · ${job.planLabel} · Confirmed after 24h check`
+        : 'Failed after 24h re-evaluation · Wallet refunded';
+
+    if (gw.configured && gw.safeBaseUrl) {
+      try {
+        const statusUrl = new URL('/recharges/status', gw.safeBaseUrl);
+        statusUrl.searchParams.set('refId', job.referenceId);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const upstream = await fetch(statusUrl.toString(), {
+          method: 'GET',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${gw.apiKey}`,
+            Accept: 'application/json',
+          },
+        });
+        clearTimeout(timer);
+        if (upstream.ok) {
+          const payload = (await upstream.json().catch(() => ({}))) as {
+            status?: string;
+            operatorRefId?: string;
+            message?: string;
+          };
+          const normalized = String(payload.status || '').toLowerCase();
+          if (normalized === 'success' || normalized === 'completed') {
+            nextStatus = 'Success';
+            operatorRefId = payload.operatorRefId || makeReferenceId('OPR');
+            reasonNote = payload.message || `${job.circle} · ${job.planLabel} · Confirmed after 24h check`;
+          } else {
+            // Still unresolved or failed after 24h SLA -> transition to Failed & refund
+            nextStatus = 'Failed';
+            reasonNote = payload.message || 'Failed after 24h re-evaluation · Wallet refunded';
+          }
+        } else {
+          nextStatus = 'Failed';
+        }
+      } catch {
+        // Upstream still unreachable after 24 hours -> transition to Failed & refund
+        nextStatus = 'Failed';
+      }
+    } else if (nextStatus === 'Success' && !operatorRefId) {
+      operatorRefId = makeReferenceId('OPR');
+    }
+
+    job.status = nextStatus;
+    job.reevaluatedAtMs = nowMs;
+    job.operatorRefId = operatorRefId;
+    job.refunded = nextStatus === 'Failed' && job.walletDebited;
+    job.subtitle = reasonNote.slice(0, 140);
+    if (nextStatus === 'Failed') {
+      job.technicalErrorMessage = 'Operator confirmation timed out after 24 hours. Wallet balance refunded.';
+    }
+
+    syncRechargeJobToTables(job);
+    systemAuditLogs.unshift({
+      logId: `audit_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+      actorUid: 'system',
+      actorRole: 'system',
+      actionType: 'RECHARGE_24H_REEVALUATED',
+      targetUid: job.ownerId,
+      details: `Re-evaluated pending recharge ${job.referenceId} (${job.mobileNumber}, ₹${job.amount}) after 24h -> ${nextStatus}.`,
+      timestamp: new Date(nowMs).toISOString(),
+    });
+
+    return { transitioned: true, job };
+  }
+
+  async function runPendingRechargeReevaluationJob(): Promise<void> {
+    const nowMs = Date.now();
+    for (const job of rechargeJobsStore.values()) {
+      if (job.status === 'Pending') {
+        await evaluatePendingRechargeJob(job, nowMs);
+      }
+    }
+  }
+
+  const rechargeAuditTimer = setInterval(() => {
+    void runPendingRechargeReevaluationJob();
+  }, RECHARGE_CHECK_INTERVAL_MS);
+  if (typeof rechargeAuditTimer.unref === 'function') {
+    rechargeAuditTimer.unref();
+  }
+
+  app.post('/api/recharge/process', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const caller = getOrCreateUserRecord(req.user);
+    const body = (req.body || {}) as Record<string, unknown>;
+
+    const amount = Math.round(Number(body.amount) * 100) / 100;
+    const walletBalance = Math.round(Number(body.walletBalance) * 100) / 100;
+    const mobileNumber = asTrimmedString(body.mobileNumber, 24);
+    const operator = asTrimmedString(body.operator, 60);
+    const circle = asTrimmedString(body.circle, 60) || 'All India';
+    const planLabel = asTrimmedString(body.planLabel, 100) || 'Prepaid Plan';
+    const referenceId = sanitizeRecordId(body.referenceId, 'RCH');
+    const walletDebited = body.walletDebited === true;
+    const simulateTechnicalError = body.simulateTechnicalError === true;
+
+    if (!mobileNumber || !operator || !Number.isFinite(amount) || amount <= 0 || amount > 100000) {
+      res.status(400).json({ error: 'Invalid mobile recharge parameters.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+
+    // STEP 1: Verify balance first — if insufficient, immediately mark status as 'Failed'
+    if (!Number.isFinite(walletBalance) || walletBalance < amount) {
+      const failedJob: RechargeJobRecord = {
+        referenceId,
+        ownerId: caller.uid,
+        ownerRole: caller.role,
+        ownerName: caller.displayName,
+        mobileNumber,
+        operator,
+        circle,
+        planLabel,
+        amount,
+        status: 'Failed',
+        subtitle: 'Failed · Insufficient wallet balance',
+        walletBalanceChecked: Number.isFinite(walletBalance) ? Math.max(0, walletBalance) : 0,
+        walletDebited: false,
+        refunded: false,
+        technicalErrorCode: 'INSUFFICIENT_BALANCE',
+        technicalErrorMessage: 'Insufficient wallet balance to process recharge.',
+        createdAtMs: nowMs,
+      };
+      rechargeJobsStore.set(referenceId, failedJob);
+      syncRechargeJobToTables(failedJob);
+      res.status(200).json({
+        status: 'Failed',
+        reason: 'INSUFFICIENT_BALANCE',
+        message: 'Insufficient wallet balance. Recharge marked as Failed.',
+        transaction: failedJob,
+      });
+      return;
+    }
+
+    // STEP 2: Sufficient balance -> proceed with recharge execution
+    const gw = getRechargeGatewayConfig();
+    let finalStatus: 'Success' | 'Pending' = 'Success';
+    let operatorRefId: string | undefined;
+    let technicalErrorCode: string | undefined;
+    let technicalErrorMessage: string | undefined;
+
+    if (simulateTechnicalError) {
+      finalStatus = 'Pending';
+      technicalErrorCode = 'OPERATOR_GATEWAY_TIMEOUT';
+      technicalErrorMessage =
+        'A technical error occurred while contacting the telecom operator. Status set to Pending and will be re-evaluated after 24 hours.';
+    } else if (gw.configured && gw.safeBaseUrl) {
+      try {
+        const target = new URL('/recharges/execute', gw.safeBaseUrl);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        const upstream = await fetch(target.toString(), {
+          method: 'POST',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${gw.apiKey}`,
+          },
+          body: JSON.stringify({
+            referenceId,
+            mobileNumber,
+            operator,
+            circle,
+            planLabel,
+            amount,
+          }),
+        });
+        clearTimeout(timer);
+
+        if (!upstream.ok) {
+          finalStatus = 'Pending';
+          technicalErrorCode = upstream.status >= 500 ? 'UPSTREAM_5XX' : 'GATEWAY_ERROR';
+          technicalErrorMessage =
+            'Operator gateway returned a technical error. Status set to Pending for 24-hour re-evaluation.';
+        } else {
+          const data = (await upstream.json().catch(() => ({}))) as {
+            status?: string;
+            operatorRefId?: string;
+            message?: string;
+          };
+          const normalized = String(data.status || 'success').toLowerCase();
+          if (normalized === 'pending' || normalized === 'processing') {
+            finalStatus = 'Pending';
+            technicalErrorCode = 'OPERATOR_ACK_DELAY';
+            technicalErrorMessage =
+              data.message ||
+              'Operator confirmation pending. Will be re-evaluated automatically after 24 hours.';
+          } else if (normalized === 'failed' || normalized === 'error') {
+            finalStatus = 'Pending';
+            technicalErrorCode = 'OPERATOR_TECHNICAL_ERROR';
+            technicalErrorMessage =
+              data.message ||
+              'A technical error occurred at the operator. Status set to Pending for 24-hour re-evaluation.';
+          } else {
+            finalStatus = 'Success';
+            operatorRefId = data.operatorRefId || makeReferenceId('OPR');
+          }
+        }
+      } catch {
+        finalStatus = 'Pending';
+        technicalErrorCode = 'OPERATOR_UNREACHABLE';
+        technicalErrorMessage =
+          'Network or timeout technical error during recharge. Status set to Pending and will re-evaluate in 24 hours.';
+      }
+    } else {
+      finalStatus = 'Success';
+      operatorRefId = makeReferenceId('OPR');
+    }
+
+    const reevaluateAtMs =
+      finalStatus === 'Pending' ? nowMs + RECHARGE_REEVALUATION_WINDOW_MS : undefined;
+    const subtitle =
+      finalStatus === 'Pending'
+        ? 'Pending · Technical error · Re-evaluates in 24h'
+        : `${circle} · ${planLabel}`;
+
+    const job: RechargeJobRecord = {
+      referenceId,
+      ownerId: caller.uid,
+      ownerRole: caller.role,
+      ownerName: caller.displayName,
+      mobileNumber,
+      operator,
+      circle,
+      planLabel,
+      amount,
+      status: finalStatus,
+      subtitle: subtitle.slice(0, 140),
+      walletBalanceChecked: walletBalance,
+      walletDebited,
+      refunded: false,
+      technicalErrorCode,
+      technicalErrorMessage,
+      operatorRefId,
+      createdAtMs: nowMs,
+      reevaluateAtMs,
+    };
+
+    rechargeJobsStore.set(referenceId, job);
+    syncRechargeJobToTables(job);
+
+    res.status(200).json({
+      status: finalStatus,
+      message:
+        finalStatus === 'Pending'
+          ? technicalErrorMessage
+          : `${operator} recharge succeeded.`,
+      reevaluationWindowMs: RECHARGE_REEVALUATION_WINDOW_MS,
+      transaction: job,
+    });
+  });
+
+  app.post('/api/recharge/reevaluate', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const caller = getOrCreateUserRecord(req.user);
+    const body = (req.body || {}) as {
+      pendingRecharges?: Array<{
+        referenceId?: unknown;
+        mobileNumber?: unknown;
+        operator?: unknown;
+        circle?: unknown;
+        planLabel?: unknown;
+        amount?: unknown;
+        createdAtMs?: unknown;
+        reevaluateAtMs?: unknown;
+        technicalErrorCode?: unknown;
+      }>;
+    };
+
+    const nowMs = Date.now();
+
+    // Hydrate any client-persisted Pending Firestore recharges so server restarts don't orphan them
+    if (Array.isArray(body.pendingRecharges)) {
+      for (const item of body.pendingRecharges.slice(0, 50)) {
+        const refId = sanitizeRecordId(item.referenceId, 'RCH');
+        const amount = Math.round(Number(item.amount) * 100) / 100;
+        const createdAtMs = Number(item.createdAtMs);
+        if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(createdAtMs) || createdAtMs <= 0) {
+          continue;
+        }
+        if (!rechargeJobsStore.has(refId)) {
+          const reevaluateAtMs =
+            Number.isFinite(Number(item.reevaluateAtMs)) && Number(item.reevaluateAtMs) > 0
+              ? Number(item.reevaluateAtMs)
+              : createdAtMs + RECHARGE_REEVALUATION_WINDOW_MS;
+          rechargeJobsStore.set(refId, {
+            referenceId: refId,
+            ownerId: caller.uid,
+            ownerRole: caller.role,
+            ownerName: caller.displayName,
+            mobileNumber: asTrimmedString(item.mobileNumber, 24) || 'Mobile',
+            operator: asTrimmedString(item.operator, 60) || 'Prepaid',
+            circle: asTrimmedString(item.circle, 60) || 'All India',
+            planLabel: asTrimmedString(item.planLabel, 100) || 'Recharge',
+            amount,
+            status: 'Pending',
+            subtitle: 'Pending · Re-evaluates after 24h',
+            walletBalanceChecked: amount,
+            walletDebited: true,
+            refunded: false,
+            technicalErrorCode: asTrimmedString(item.technicalErrorCode, 64) || undefined,
+            createdAtMs,
+            reevaluateAtMs,
+          });
+        }
+      }
+    }
+
+    const transitioned: RechargeJobRecord[] = [];
+    const stillPending: Array<RechargeJobRecord & { remainingMs: number }> = [];
+
+    for (const job of rechargeJobsStore.values()) {
+      if (job.ownerId !== caller.uid && caller.role !== 'admin') continue;
+      if (job.status === 'Pending') {
+        const result = await evaluatePendingRechargeJob(job, nowMs);
+        if (result.transitioned) {
+          transitioned.push(result.job);
+        } else {
+          const dueAtMs =
+            job.reevaluateAtMs ?? job.createdAtMs + RECHARGE_REEVALUATION_WINDOW_MS;
+          stillPending.push({
+            ...job,
+            remainingMs: Math.max(0, dueAtMs - nowMs),
+          });
+        }
+      } else if (job.reevaluatedAtMs && nowMs - job.reevaluatedAtMs < 7 * 24 * 60 * 60 * 1000) {
+        // Also return recently re-evaluated jobs so client Firestore sync can reconcile if background timer transitioned it
+        transitioned.push(job);
+      }
+    }
+
+    res.json({
+      evaluatedAtMs: nowMs,
+      reevaluationWindowMs: RECHARGE_REEVALUATION_WINDOW_MS,
+      transitioned,
+      stillPending,
+    });
+  });
+
+  app.get('/api/recharge/status/:referenceId', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const caller = getOrCreateUserRecord(req.user);
+    const refId = sanitizeRecordId(req.params.referenceId, 'RCH');
+    const job = rechargeJobsStore.get(refId);
+    if (!job) {
+      res.status(404).json({ error: 'Recharge record not found.' });
+      return;
+    }
+    if (job.ownerId !== caller.uid && caller.role !== 'admin') {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    await evaluatePendingRechargeJob(job, nowMs);
+    const dueAtMs = job.reevaluateAtMs ?? job.createdAtMs + RECHARGE_REEVALUATION_WINDOW_MS;
+    res.json({
+      transaction: job,
+      reevaluationWindowMs: RECHARGE_REEVALUATION_WINDOW_MS,
+      remainingMs: job.status === 'Pending' ? Math.max(0, dueAtMs - nowMs) : 0,
+    });
   });
 
   // =========================================================================

@@ -787,18 +787,11 @@ export function P2PTransfer({
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>Sending from wallet…</span>
                   </>
-                ) : isExternalUpiMode ? (
-                  <>
-                    <SendHorizontal className="w-4 h-4" />
-                    <span>
-                      Pay {formattedCtaAmount || 'Now'} via UPI
-                    </span>
-                  </>
                 ) : (
                   <>
                     <SendHorizontal className="w-4 h-4" />
                     <span>
-                      Send {formattedCtaAmount || 'Now'}
+                      Pay with Wallet {formattedCtaAmount ? `(${formattedCtaAmount})` : ''}
                     </span>
                   </>
                 )}

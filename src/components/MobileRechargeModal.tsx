@@ -37,7 +37,9 @@ interface MobileRechargeModalProps {
     mobile: string;
     operator: OperatorInfo;
     plan: RechargePlan;
+    simulateTechnicalError?: boolean;
   }) => Promise<boolean>;
+  onOpenAddMoney?: () => void;
 }
 
 const CATEGORIES: RechargeCategory[] = ['Popular', 'Data', 'Unlimited'];
@@ -48,10 +50,12 @@ export function MobileRechargeModal({
   balance,
   currency,
   onConfirmRecharge,
+  onOpenAddMoney,
 }: MobileRechargeModalProps) {
   const [intlMode, setIntlMode] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [activeCategory, setActiveCategory] = useState<RechargeCategory>('Popular');
+  const [simulateTechnicalError, setSimulateTechnicalError] = useState(false);
 
   // Real-time MNP resolution state
   const [mnpLoading, setMnpLoading] = useState(false);
@@ -260,12 +264,6 @@ export function MobileRechargeModal({
       setError('Select a recharge plan to pay from your wallet.');
       return;
     }
-    if (selectedPlan.price > balance) {
-      setError(
-        `Insufficient wallet balance. Available: ${formatMoney(balance, currency)}.`
-      );
-      return;
-    }
 
     setSubmitting(true);
     setError(null);
@@ -276,8 +274,9 @@ export function MobileRechargeModal({
           : parsedPhone.e164,
         operator: activeOperator,
         plan: selectedPlan,
+        simulateTechnicalError,
       });
-      if (ok) {
+      if (ok || selectedPlan.price > balance) {
         handleClose();
       }
     } finally {
@@ -296,7 +295,43 @@ export function MobileRechargeModal({
       fullHeight
       footer={
         isPhoneComplete && activeOperator && selectedPlan ? (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            {selectedPlan.price > balance && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5 text-xs text-amber-700 dark:text-amber-300 space-y-1">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Insufficient Balance Warning</span>
+                  <span>Available: {formatMoney(balance, currency)}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  Proceeding will run balance verification and record this transaction with status <span className="font-bold">Failed</span> without balance deduction.
+                </p>
+                {onOpenAddMoney && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClose();
+                      onOpenAddMoney();
+                    }}
+                    className="text-[11px] font-bold text-[#4F46E5] dark:text-indigo-300 underline cursor-pointer"
+                  >
+                    + Add Money to Wallet first
+                  </button>
+                )}
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 px-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={simulateTechnicalError}
+                onChange={(e) => setSimulateTechnicalError(e.target.checked)}
+                className="w-4 h-4 rounded text-[#4F46E5] focus:ring-indigo-500 cursor-pointer"
+              />
+              <span className="text-[11px] font-medium">
+                Simulate gateway technical error (test 24h Pending re-evaluation)
+              </span>
+            </label>
+
             {error && (
               <p className="text-xs font-medium text-rose-600 dark:text-rose-400 text-center">
                 {error}
@@ -306,13 +341,21 @@ export function MobileRechargeModal({
               type="button"
               disabled={submitting}
               onClick={() => void handlePay()}
-              className="w-full min-h-[48px] rounded-2xl bg-[#4F46E5] hover:bg-indigo-500 disabled:opacity-60 active:scale-[0.99] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/25 transition-all cursor-pointer"
+              className={`w-full min-h-[48px] rounded-2xl disabled:opacity-60 active:scale-[0.99] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer ${
+                selectedPlan.price > balance
+                  ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/25'
+                  : 'bg-[#4F46E5] hover:bg-indigo-500 shadow-indigo-600/25'
+              }`}
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Authorizing…</span>
+                  <span>Verifying balance & authorizing…</span>
                 </>
+              ) : selectedPlan.price > balance ? (
+                <span>
+                  Verify Balance & Pay {formatMoney(selectedPlan.price, currency, { decimals: 0 })} (Will Fail)
+                </span>
               ) : (
                 <span>
                   Pay {formatMoney(selectedPlan.price, currency, { decimals: 0 })} from Wallet
