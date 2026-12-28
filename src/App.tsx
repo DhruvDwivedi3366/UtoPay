@@ -19,7 +19,6 @@ import {
   Flame,
   GraduationCap,
   HandCoins,
-  MapPin,
   Menu,
   Plane,
   QrCode,
@@ -49,6 +48,8 @@ import { ReceiptSheet } from './components/ReceiptSheet';
 import { RetailerTerminal } from './components/RetailerTerminal';
 import { SavedItemsModal } from './components/SavedItemsModal';
 import { InstallAppModal } from './components/InstallAppModal';
+import { PWAInstallBanner } from './components/PWAInstallBanner';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ShareAppModal } from './components/ShareAppModal';
 import { SideDrawer } from './components/SideDrawer';
 import {
@@ -2496,6 +2497,9 @@ export default function App() {
           </button>
         </header>
 
+        {/* PWA In-App Install Prompt Banner */}
+        <PWAInstallBanner onOpenInstallModal={() => setActiveModal('install_app')} />
+
         {/* Main Content: Strictly isolated screens by role */}
         <main className="flex-1 px-4 pt-5 pb-10 space-y-6">
           {/* Role Screen 1: Admin Portal */}
@@ -2690,7 +2694,6 @@ export default function App() {
           onOpenCommunityPocket={() => setActiveModal('community_pocket')}
           onOpenSavedItems={() => setActiveModal('saved_items')}
           onOpenShareApp={() => setActiveModal('share_app')}
-          onOpenInstallApp={() => setActiveModal('install_app')}
           onOpenHistory={() => setActiveModal('history')}
           onOpenFeedback={() => setActiveModal('feedback')}
           onOpenSecurity={handleOpenSecuritySettings}
@@ -2928,10 +2931,16 @@ export default function App() {
                 status: 'Failed',
                 paymentMethod: 'U2Pay Wallet',
                 refunded: true,
-                technicalErrorCode: 'OPERATOR_DECLINED',
+                technicalErrorCode:
+                  rechargeResult?.transaction?.technicalErrorCode || 'OPERATOR_DECLINED',
               });
               showReceipt(failedReceipt);
-              notify('Recharge declined by operator. Amount refunded to wallet.', 'error');
+              notify(
+                rechargeResult?.message
+                  ? `${rechargeResult.message} Amount refunded to wallet.`
+                  : 'Recharge declined by operator. Amount refunded to wallet.',
+                'error'
+              );
               return false;
             } catch (err) {
               const reevalAt = Date.now() + 24 * 60 * 60 * 1000;
@@ -3252,6 +3261,7 @@ export default function App() {
         />
 
         <Toast toast={toast} onDismiss={() => setToast(null)} />
+        <OfflineIndicator />
       </div>
     </div>
   );

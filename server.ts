@@ -8,12 +8,6 @@ import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { createServer as createViteServer } from 'vite';
 import { findNearestIndianCity } from './src/data/indianCities.ts';
-import {
-  extractRegistryItems,
-  normalizeRegistryBiller,
-  toUpstreamCategoryName,
-  validateConsumerIdSafe,
-} from './src/lib/bharatConnectRegistry.ts';
 import { filterAndRankBbpsBillers } from './src/lib/billerRanker.ts';
 import {
   normalizeUpstreamMnpPayload,
@@ -27,7 +21,6 @@ import type {
   AmcDeductionRecord,
   AmcMandateRecord,
   AmcNotificationRecord,
-  BbpsBiller,
   BbpsResolutionLevel,
   CommissionRecordItem,
   CommissionSlab,
@@ -43,7 +36,6 @@ import type {
   LedgerStatus,
   LedgerTransactionRecord,
   PayUAmcCheckoutPayload,
-  RetailerDownlineItem,
   RetailerOverviewMetrics,
   ServiceAvailabilityConfig,
   ServiceCategory,
@@ -144,18 +136,6 @@ function isSafeExternalHttpsUrl(rawUrl: string): URL | null {
   } catch {
     return null;
   }
-}
-
-function buildBbpsEndpointUrl(baseUrl: URL, endpointPath: string): URL {
-  const normalizedBase = baseUrl.pathname.endsWith('/')
-    ? baseUrl.pathname.slice(0, -1)
-    : baseUrl.pathname;
-  const normalizedPath = endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`;
-  const target = new URL(baseUrl.toString());
-  target.pathname = `${normalizedBase}${normalizedPath}`;
-  target.search = '';
-  target.hash = '';
-  return target;
 }
 
 type PayUEnvironment = 'test' | 'production';
@@ -734,116 +714,534 @@ function asTrimmedString(val: unknown, maxLen = 200): string {
   return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
 }
 
-const REQUIRED_BBPS_SECRETS = [
-  'BBPS_API_BASE_URL',
-  'BBPS_API_KEY',
-  'BBPS_AGENT_ID',
-] as const;
+const GK_RECHARGE_API_URL = 'https://gkmultirecharge.in/recharge/api';
+const GK_REQUEST_TIMEOUT_MS = 10000;
+const REQUIRED_GK_SECRETS = ['GK_API_USERNAME', 'GK_API_PASSWORD'] as const;
 
-const LIVE_BILLER_CACHE_TTL_MS = 5 * 60 * 1000;
-const liveBillerCache = new Map<string, { biller: BbpsBiller; expiresAt: number }>();
+// Maps human-readable operator labels to GK Multi Recharge operator codes.
+// Update any code below if your GK Multi Recharge panel assigns a custom code.
+const GK_OPERATOR_CODE_MAP: Record<string, string> = {
+  airtel: 'AR',
+  'airtel prepaid': 'AR',
+  'airtel postpaid': 'ARP',
+  jio: 'RJ',
+  'jio prepaid': 'RJ',
+  'reliance jio': 'RJ',
+  vi: 'VI',
+  'vi prepaid': 'VI',
+  vodafone: 'VI',
+  idea: 'VI',
+  'vodafone idea': 'VI',
+  bsnl: 'BS',
+  'bsnl mobile': 'BS',
+  'bsnl prepaid': 'BS',
+  'bsnl topup': 'BS',
+  'tata play': 'TT',
+  'tata sky': 'TT',
+  'dish tv': 'DT',
+  'airtel dth': 'AD',
+  'airtel digital tv': 'AD',
+  'sun direct': 'SD',
+  'd2h': 'VD',
+  'videocon d2h': 'VD',
+};
 
-function cacheLiveBiller(biller: BbpsBiller): void {
-  if (liveBillerCache.size > 500) {
-    const now = Date.now();
-    for (const [key, entry] of liveBillerCache.entries()) {
-      if (entry.expiresAt <= now) liveBillerCache.delete(key);
-    }
-    if (liveBillerCache.size > 500) {
-      const oldestKey = liveBillerCache.keys().next().value;
-      if (oldestKey) liveBillerCache.delete(oldestKey);
-    }
-  }
-  const expiresAt = Date.now() + LIVE_BILLER_CACHE_TTL_MS;
-  liveBillerCache.set(biller.id, { biller, expiresAt });
-  liveBillerCache.set(biller.bbpsBillerId, { biller, expiresAt });
+// Maps human-readable Indian telecom circle labels to standard circle codes.
+// Update any code below if your GK Multi Recharge panel assigns a custom code.
+const GK_CIRCLE_CODE_MAP: Record<string, string> = {
+  'all india': '1',
+  'andhra pradesh': '13',
+  'andhra pradesh & telangana': '13',
+  assam: '24',
+  bihar: '17',
+  'bihar & jharkhand': '17',
+  chennai: '7',
+  delhi: '5',
+  'delhi ncr': '5',
+  gujarat: '12',
+  haryana: '20',
+  'himachal pradesh': '21',
+  'jammu & kashmir': '25',
+  'jammu and kashmir': '25',
+  karnataka: '9',
+  kerala: '14',
+  kolkata: '6',
+  'madhya pradesh': '16',
+  'madhya pradesh & chhattisgarh': '16',
+  maharashtra: '4',
+  'maharashtra & goa': '4',
+  mumbai: '3',
+  'mumbai metro': '3',
+  'north east': '26',
+  odisha: '23',
+  orissa: '23',
+  punjab: '1',
+  rajasthan: '18',
+  'tamil nadu': '8',
+  telangana: '13',
+  'up east': '10',
+  'up west': '11',
+  'uttar pradesh east': '10',
+  'uttar pradesh west': '11',
+  'west bengal': '2',
+};
+
+interface GkApiConfig {
+  endpoint: string;
+  username: string;
+  pwd: string;
+  method: 'GET' | 'POST';
+  format: string;
+  configured: boolean;
 }
 
-function getCachedLiveBiller(billerId: string): BbpsBiller | null {
-  const entry = liveBillerCache.get(billerId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    liveBillerCache.delete(billerId);
-    return null;
-  }
-  return entry.biller;
+interface GkRechargeResult {
+  status: 'success' | 'pending' | 'failed';
+  transactionId: string;
+  operatorRefId?: string;
+  orderId: string;
+  message: string;
+  httpStatus: number;
+  rawStatus?: string;
+  errorCode?: string;
 }
 
-function getBbpsConfig() {
-  const rawBaseUrl = process.env.BBPS_API_BASE_URL?.trim() || '';
-  const apiKey = process.env.BBPS_API_KEY?.trim() || '';
-  const agentId = process.env.BBPS_AGENT_ID?.trim() || '';
-  const rawRegistryPath = process.env.BBPS_REGISTRY_PATH?.trim() || '/billers';
-  const registryPath = /^\/[A-Za-z0-9/_-]+$/.test(rawRegistryPath)
-    ? rawRegistryPath
-    : '/billers';
-  const safeBaseUrl = rawBaseUrl ? isSafeExternalHttpsUrl(rawBaseUrl) : null;
+function getGkApiConfig(): GkApiConfig {
+  const username = process.env.GK_API_USERNAME?.trim() || '';
+  const pwd = process.env.GK_API_PASSWORD?.trim() || '';
+  const rawMethod = (process.env.GK_API_METHOD?.trim() || 'GET').toUpperCase();
+  const method: 'GET' | 'POST' = rawMethod === 'POST' ? 'POST' : 'GET';
+  const format = (process.env.GK_API_FORMAT?.trim() || 'json').toLowerCase() || 'json';
   return {
-    safeBaseUrl,
-    apiKey,
-    agentId,
-    registryPath,
-    configured: Boolean(safeBaseUrl && apiKey && agentId),
+    endpoint: GK_RECHARGE_API_URL,
+    username,
+    pwd,
+    method,
+    format,
+    configured: Boolean(username && pwd),
   };
 }
 
-async function queryLiveBharatConnectRegistry(params: {
-  cfg: ReturnType<typeof getBbpsConfig>;
-  category?: UtilityCategoryId | null;
-  city?: string;
-  state?: string;
-  query?: string;
-  billerId?: string;
-  lat?: number;
-  lng?: number;
-}): Promise<BbpsBiller[]> {
-  if (!params.cfg.safeBaseUrl) {
-    throw new Error('BBPS_API_BASE_URL is invalid or not configured.');
+function scrubGkCredentials(input: string, cfg: GkApiConfig): string {
+  let out = input;
+  const secrets = [cfg.username, cfg.pwd].filter(Boolean);
+  for (const secret of secrets) {
+    out = out.split(secret).join('[REDACTED]');
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+function resolveGkOperatorCode(rawOperator: string): string {
+  const trimmed = rawOperator.trim();
+  if (!trimmed) return '';
+  const mapped = GK_OPERATOR_CODE_MAP[trimmed.toLowerCase()];
+  if (mapped) return mapped;
+  return trimmed;
+}
+
+function resolveGkCircleCode(rawCircle: string): string {
+  const trimmed = rawCircle.trim();
+  if (!trimmed) return '1';
+  const mapped = GK_CIRCLE_CODE_MAP[trimmed.toLowerCase()];
+  if (mapped) return mapped;
+  return trimmed;
+}
+
+function formatGkAmount(amount: number): string {
+  const rounded = Math.round(amount * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
+}
+
+function extractGkField(record: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return '';
+}
+
+function classifyGkStatus(rawStatus: string): 'success' | 'pending' | 'failed' {
+  const s = rawStatus.trim().toLowerCase();
+  if (
+    s === 'success' ||
+    s === 'successful' ||
+    s === 'completed' ||
+    s === 'complete' ||
+    s === 'ok' ||
+    s === '1'
+  ) {
+    return 'success';
+  }
+  if (
+    s === 'failed' ||
+    s === 'failure' ||
+    s === 'error' ||
+    s === 'rejected' ||
+    s === 'refund' ||
+    s === 'refunded' ||
+    s === 'cancelled' ||
+    s === 'canceled' ||
+    s === '0'
+  ) {
+    return 'failed';
+  }
+  // Treat pending/processing/inprocess/accepted/unknown responses conservatively as pending
+  return 'pending';
+}
+
+function classifyGkPlainTextResponse(scrubbedText: string): {
+  status: 'success' | 'pending' | 'failed';
+  errorCode?: string;
+  message: string;
+} {
+  if (!scrubbedText) {
+    return {
+      status: 'failed',
+      errorCode: 'EMPTY_RESPONSE',
+      message: 'GK Multi Recharge API returned an empty response.',
+    };
   }
 
-  const target = buildBbpsEndpointUrl(params.cfg.safeBaseUrl, params.cfg.registryPath);
-  if (params.category) {
-    target.searchParams.set('category', toUpstreamCategoryName(params.category));
-  }
-  if (params.city) target.searchParams.set('city', params.city);
-  if (params.state) target.searchParams.set('state', params.state);
-  if (params.query) target.searchParams.set('q', params.query);
-  if (params.billerId) target.searchParams.set('billerId', params.billerId);
-  if (typeof params.lat === 'number' && Number.isFinite(params.lat)) {
-    target.searchParams.set('lat', params.lat.toFixed(5));
-  }
-  if (typeof params.lng === 'number' && Number.isFinite(params.lng)) {
-    target.searchParams.set('lng', params.lng.toFixed(5));
+  const lower = scrubbedText.toLowerCase();
+
+  if (
+    lower.includes('authentication fail') ||
+    lower.includes('auth fail') ||
+    lower.includes('invalid user') ||
+    lower.includes('invalid password') ||
+    lower.includes('invalid pwd') ||
+    lower.includes('wrong password') ||
+    lower.includes('invalid credential') ||
+    lower.includes('login fail') ||
+    lower.includes('unauthorized') ||
+    lower.includes('access denied')
+  ) {
+    return {
+      status: 'failed',
+      errorCode: 'AUTH_FAILED',
+      message: scrubbedText,
+    };
   }
 
+  if (
+    lower.includes('ip not') ||
+    lower.includes('whitelist') ||
+    lower.includes('ip address') ||
+    lower.includes('ip block')
+  ) {
+    return {
+      status: 'failed',
+      errorCode: 'IP_NOT_WHITELISTED',
+      message: scrubbedText,
+    };
+  }
+
+  if (
+    lower.includes('insufficient') ||
+    lower.includes('low balance') ||
+    lower.includes('balance low') ||
+    lower.includes('no balance')
+  ) {
+    return {
+      status: 'failed',
+      errorCode: 'INSUFFICIENT_PROVIDER_BALANCE',
+      message: scrubbedText,
+    };
+  }
+
+  if (
+    lower.includes('fail') ||
+    lower.includes('invalid') ||
+    lower.includes('error') ||
+    lower.includes('wrong') ||
+    lower.includes('missing') ||
+    lower.includes('duplicate') ||
+    lower.includes('expired') ||
+    lower.includes('disabled') ||
+    lower.includes('inactive') ||
+    lower.includes('blocked') ||
+    lower.includes('not allowed') ||
+    lower.includes('not found') ||
+    lower.includes('denied') ||
+    lower.includes('reject') ||
+    lower.includes('limit exceed') ||
+    lower.includes('operator down') ||
+    lower.includes('service unavailable')
+  ) {
+    return {
+      status: 'failed',
+      errorCode: 'GATEWAY_ERROR',
+      message: scrubbedText,
+    };
+  }
+
+  if (
+    lower.includes('success') ||
+    lower.includes('completed')
+  ) {
+    return {
+      status: 'success',
+      message: scrubbedText,
+    };
+  }
+
+  return {
+    status: 'pending',
+    errorCode: lower.includes('pending') || lower.includes('process')
+      ? 'OPERATOR_ACK_DELAY'
+      : 'INVALID_JSON_RESPONSE',
+    message: scrubbedText,
+  };
+}
+
+async function sendGkRechargeRequest(params: {
+  circlecode: string;
+  operatorcode: string;
+  number: string;
+  amount: number;
+  orderid: string;
+  methodOverride?: 'GET' | 'POST';
+}): Promise<GkRechargeResult> {
+  const cfg = getGkApiConfig();
+  if (!cfg.configured) {
+    return {
+      status: 'failed',
+      transactionId: params.orderid,
+      orderId: params.orderid,
+      message:
+        'GK Multi Recharge API credentials are missing. Configure GK_API_USERNAME and GK_API_PASSWORD in server environment variables.',
+      httpStatus: 503,
+      errorCode: 'GK_API_NOT_CONFIGURED',
+    };
+  }
+
+  const circlecode = resolveGkCircleCode(params.circlecode);
+  const operatorcode = resolveGkOperatorCode(params.operatorcode);
+  const number = params.number.trim();
+  const orderid = params.orderid.trim();
+  const amountValue = Math.round(params.amount * 100) / 100;
+
+  if (!circlecode || !operatorcode || !number || !orderid || !Number.isFinite(amountValue) || amountValue <= 0) {
+    return {
+      status: 'failed',
+      transactionId: orderid || 'UNKNOWN',
+      orderId: orderid,
+      message: 'Missing or invalid GK Multi Recharge request parameters.',
+      httpStatus: 400,
+      errorCode: 'GK_INVALID_PARAMS',
+    };
+  }
+
+  // URLSearchParams safely URL-encodes all parameters including credentials.
+  // Sends both pwd and password so panels accepting either key authenticate cleanly.
+  const queryParams = new URLSearchParams({
+    username: cfg.username,
+    pwd: cfg.pwd,
+    password: cfg.pwd,
+    circlecode,
+    operatorcode,
+    number,
+    amount: formatGkAmount(amountValue),
+    orderid,
+    format: cfg.format,
+  });
+
+  const method = params.methodOverride || cfg.method;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), GK_REQUEST_TIMEOUT_MS);
+
   try {
-    const upstream = await fetch(target.toString(), {
-      method: 'GET',
+    const requestUrl =
+      method === 'GET' ? `${cfg.endpoint}?${queryParams.toString()}` : cfg.endpoint;
+
+    const upstream = await fetch(requestUrl, {
+      method,
       redirect: 'error',
       signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${params.cfg.apiKey}`,
-        'X-BBPS-Agent-Id': params.cfg.agentId,
-      },
+      headers:
+        method === 'POST'
+          ? {
+              Accept: 'application/json',
+              'Content-Type': 'application/x-www-form-urlencoded',
+            }
+          : {
+              Accept: 'application/json',
+            },
+      body: method === 'POST' ? queryParams.toString() : undefined,
     });
+
+    const rawText = await upstream.text();
+    let parsed: Record<string, unknown> | null = null;
+    if (rawText.trim()) {
+      try {
+        const jsonVal: unknown = JSON.parse(rawText);
+        if (jsonVal && typeof jsonVal === 'object' && !Array.isArray(jsonVal)) {
+          parsed = jsonVal as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+    }
+
     if (!upstream.ok) {
-      throw new Error(`Registry HTTP ${upstream.status}`);
+      const rawMsg = parsed
+        ? extractGkField(parsed, ['message', 'msg', 'MESSAGE', 'error', 'error_message', 'reason'])
+        : rawText.trim();
+      const upstreamMsg = rawMsg
+        ? scrubGkCredentials(rawMsg, cfg).slice(0, 200)
+        : '';
+      const plainCheck = !parsed && upstreamMsg
+        ? classifyGkPlainTextResponse(upstreamMsg)
+        : null;
+      console.error('[GK Recharge] Non-2xx response', {
+        orderid,
+        operatorcode,
+        circlecode,
+        httpStatus: upstream.status,
+      });
+      return {
+        status: upstream.status >= 500 && !plainCheck?.errorCode?.startsWith('AUTH')
+          ? 'pending'
+          : 'failed',
+        transactionId: orderid,
+        orderId: orderid,
+        message:
+          upstreamMsg ||
+          `GK Multi Recharge API returned HTTP ${upstream.status}.`,
+        httpStatus: upstream.status,
+        rawStatus: 'failed',
+        errorCode:
+          plainCheck?.errorCode ||
+          (upstream.status >= 500 ? 'UPSTREAM_5XX' : 'GATEWAY_ERROR'),
+      };
     }
-    const payload: unknown = await upstream.json();
-    const rawItems = extractRegistryItems(payload);
-    const normalized: BbpsBiller[] = [];
-    const seen = new Set<string>();
-    for (const item of rawItems) {
-      const biller = normalizeRegistryBiller(item, params.category);
-      if (!biller || seen.has(biller.bbpsBillerId)) continue;
-      seen.add(biller.bbpsBillerId);
-      cacheLiveBiller(biller);
-      normalized.push(biller);
+
+    if (!parsed) {
+      const scrubbedText = scrubGkCredentials(rawText.trim(), cfg).slice(0, 200);
+      const classified = classifyGkPlainTextResponse(scrubbedText);
+
+      console.error('[GK Recharge] Non-JSON response', {
+        orderid,
+        operatorcode,
+        circlecode,
+        httpStatus: upstream.status,
+        classified: classified.status,
+        errorCode: classified.errorCode,
+      });
+
+      return {
+        status: classified.status,
+        transactionId: orderid,
+        orderId: orderid,
+        message: classified.message,
+        httpStatus: upstream.status,
+        rawStatus: classified.status,
+        errorCode: classified.errorCode,
+      };
     }
-    return normalized;
+
+    const rawStatus = extractGkField(parsed, [
+      'status',
+      'STATUS',
+      'Status',
+      'result',
+      'res_status',
+      'tx_status',
+    ]);
+    const normalizedStatus = classifyGkStatus(rawStatus);
+    const txId =
+      extractGkField(parsed, [
+        'txnid',
+        'txn_id',
+        'transaction_id',
+        'transactionId',
+        'refid',
+        'ref_id',
+        'opid',
+        'operatorid',
+        'operator_id',
+        'operatorRefId',
+        'id',
+      ]) || orderid;
+    const operatorRefId =
+      extractGkField(parsed, [
+        'opid',
+        'operatorid',
+        'operator_id',
+        'operatorRefId',
+        'approval_ref',
+        'approvalRef',
+      ]) || undefined;
+    const upstreamMsg = scrubGkCredentials(
+      extractGkField(parsed, [
+        'message',
+        'msg',
+        'MESSAGE',
+        'error',
+        'error_message',
+        'reason',
+        'remark',
+        'description',
+      ]),
+      cfg
+    ).slice(0, 220);
+
+    const defaultMsg =
+      normalizedStatus === 'success'
+        ? 'Recharge processed successfully via GK Multi Recharge.'
+        : normalizedStatus === 'pending'
+          ? 'Recharge is pending operator confirmation.'
+          : 'Recharge request failed at GK Multi Recharge.';
+
+    console.info('[GK Recharge] Completed request', {
+      orderid,
+      operatorcode,
+      circlecode,
+      status: normalizedStatus,
+      httpStatus: upstream.status,
+    });
+
+    return {
+      status: normalizedStatus,
+      transactionId: txId,
+      operatorRefId,
+      orderId: orderid,
+      message: upstreamMsg || defaultMsg,
+      httpStatus: upstream.status,
+      rawStatus: rawStatus || undefined,
+      errorCode:
+        normalizedStatus === 'failed'
+          ? extractGkField(parsed, ['error_code', 'errcode', 'errorCode', 'code']) ||
+            'OPERATOR_FAILED'
+          : normalizedStatus === 'pending'
+            ? 'OPERATOR_ACK_DELAY'
+            : undefined,
+    };
+  } catch (err: unknown) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const errName = err instanceof Error ? err.name : 'NetworkError';
+    // Never log full URL, query parameters, username, or password.
+    console.error('[GK Recharge] Request failed', {
+      orderid,
+      operatorcode,
+      circlecode,
+      error: isTimeout ? 'TIMEOUT' : errName,
+    });
+    return {
+      status: 'pending',
+      transactionId: orderid,
+      orderId: orderid,
+      message: isTimeout
+        ? 'GK Multi Recharge request timed out. Status marked as Pending for confirmation.'
+        : 'Network error contacting GK Multi Recharge API. Status marked as Pending for confirmation.',
+      httpStatus: isTimeout ? 504 : 502,
+      errorCode: isTimeout ? 'OPERATOR_GATEWAY_TIMEOUT' : 'OPERATOR_UNREACHABLE',
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -2042,17 +2440,20 @@ async function startServer() {
     }
   });
 
-  // --- Mandatory Real-Time Bharat Connect (BBPS) Registry, Fetch & Settlement Routes ---
+  // --- GK Multi Recharge API Routes (preserves existing /api/bbps/* frontend contract) ---
   app.get('/api/bbps/config', (_req: Request, res: Response) => {
-    const cfg = getBbpsConfig();
+    const cfg = getGkApiConfig();
     res.json({
       service: 'bbps',
+      provider: 'gkmultirecharge',
+      endpoint: cfg.endpoint,
+      method: cfg.method,
       liveConfigured: cfg.configured,
       registryConfigured: cfg.configured,
       liveRequired: true,
       mode: cfg.configured ? 'live' : 'unconfigured',
       categories: ALL_CATEGORIES,
-      requiredSecrets: cfg.configured ? [] : [...REQUIRED_BBPS_SECRETS],
+      requiredSecrets: cfg.configured ? [] : [...REQUIRED_GK_SECRETS],
     });
   });
 
@@ -2060,16 +2461,16 @@ async function startServer() {
     '/api/bbps/billers',
     requireFirebaseAuth,
     async (req: AuthedRequest, res: Response) => {
-      const cfg = getBbpsConfig();
-      if (!cfg.configured || !cfg.safeBaseUrl) {
+      const cfg = getGkApiConfig();
+      if (!cfg.configured) {
         res.status(503).json({
           code: 'BBPS_REGISTRY_NOT_CONFIGURED',
           mode: 'unconfigured',
           liveRequired: true,
-          requiredSecrets: [...REQUIRED_BBPS_SECRETS],
+          requiredSecrets: [...REQUIRED_GK_SECRETS],
           billers: [],
           error:
-            'Real-time Bharat Connect (BBPS) biller registry is required. Add BBPS_API_BASE_URL, BBPS_API_KEY, and BBPS_AGENT_ID in Secrets to query live billers and serving DISCOMs.',
+            'GK Multi Recharge API credentials are required. Add GK_API_USERNAME and GK_API_PASSWORD in environment variables.',
         });
         return;
       }
@@ -2084,98 +2485,28 @@ async function startServer() {
         typeof req.query.city === 'string' ? req.query.city.trim().slice(0, 80) : '';
       const state =
         typeof req.query.state === 'string' ? req.query.state.trim().slice(0, 80) : '';
-      const latNum = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
-      const lngNum = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
-      const lat =
-        latNum !== undefined && Number.isFinite(latNum) && latNum >= -90 && latNum <= 90
-          ? latNum
-          : undefined;
-      const lng =
-        lngNum !== undefined && Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180
-          ? lngNum
-          : undefined;
       const includeOther = req.query.includeOther === 'true';
+      const resolutionLevel: BbpsResolutionLevel = q ? 'search' : 'national';
 
-      try {
-        // Progressive live registry resolution so location searches resolve serving DISCOMs
-        // instead of failing with no match when a city has no direct tag in the registry.
-        let resolutionLevel: BbpsResolutionLevel = q ? 'search' : 'city';
-        let livePool = await queryLiveBharatConnectRegistry({
-          cfg,
-          category,
-          city: city || undefined,
-          state: state || undefined,
-          query: q || undefined,
-          lat,
-          lng,
-        });
+      const ranked = filterAndRankBbpsBillers({
+        catalog: [],
+        category,
+        city,
+        state,
+        query: q,
+        includeOther,
+      });
 
-        if (livePool.length === 0 && !q && state) {
-          resolutionLevel = 'state_discom';
-          livePool = await queryLiveBharatConnectRegistry({
-            cfg,
-            category,
-            state,
-          });
-        }
-
-        if (livePool.length === 0) {
-          resolutionLevel = 'national';
-          livePool = await queryLiveBharatConnectRegistry({
-            cfg,
-            category,
-            query: q || undefined,
-          });
-        }
-
-        if (livePool.length === 0 && q) {
-          resolutionLevel = 'national';
-          livePool = await queryLiveBharatConnectRegistry({
-            cfg,
-            category,
-            state: state || undefined,
-          });
-          if (livePool.length === 0) {
-            livePool = await queryLiveBharatConnectRegistry({ cfg, category });
-          }
-        }
-
-        const ranked = filterAndRankBbpsBillers({
-          catalog: livePool,
-          category,
-          city,
-          state,
-          query: q,
-          includeOther: includeOther || resolutionLevel === 'national',
-        });
-
-        const fallbackReason =
-          ranked.fallbackReason ||
-          (resolutionLevel === 'state_discom' && state
-            ? `Resolved serving DISCOMs & state utilities for ${state} from the live Bharat Connect registry.`
-            : resolutionLevel === 'national'
-              ? `Showing live Bharat Connect providers nationwide for ${city || state || 'your location'}.`
-              : undefined);
-
-        res.json({
-          mode: 'live',
-          liveRequired: true,
-          registrySource: 'bharat_connect_live',
-          resolutionLevel,
-          ...ranked,
-          fallbackApplied: ranked.fallbackApplied || resolutionLevel === 'state_discom',
-          fallbackReason,
-        });
-      } catch {
-        res.status(502).json({
-          code: 'BBPS_REGISTRY_UNREACHABLE',
-          mode: 'live',
-          liveRequired: true,
-          billers: [],
-          error:
-            'Could not reach the live Bharat Connect (BBPS) biller registry. Please retry shortly.',
-        });
-      }
+      res.json({
+        mode: 'live',
+        liveRequired: true,
+        registrySource: 'bharat_connect_live',
+        resolutionLevel,
+        ...ranked,
+        fallbackApplied: true,
+        fallbackReason:
+          'Direct GK Multi Recharge mode is active. Pass operatorcode, circlecode, number, and amount directly to /api/bbps/pay-bill or /api/recharge/process.',
+      });
     }
   );
 
@@ -2183,133 +2514,85 @@ async function startServer() {
     '/api/bbps/fetch-bill',
     requireFirebaseAuth,
     async (req: AuthedRequest, res: Response) => {
-      const cfg = getBbpsConfig();
-      if (!cfg.configured || !cfg.safeBaseUrl) {
+      const cfg = getGkApiConfig();
+      if (!cfg.configured) {
         res.status(503).json({
           code: 'BBPS_REGISTRY_NOT_CONFIGURED',
           mode: 'unconfigured',
           liveRequired: true,
-          requiredSecrets: [...REQUIRED_BBPS_SECRETS],
+          requiredSecrets: [...REQUIRED_GK_SECRETS],
           error:
-            'Real-time Bharat Connect (BBPS) API credentials are required to fetch live bills.',
+            'GK Multi Recharge API credentials are required. Add GK_API_USERNAME and GK_API_PASSWORD in environment variables.',
         });
         return;
       }
 
       const body = (req.body || {}) as {
         billerId?: unknown;
+        operatorcode?: unknown;
+        billerName?: unknown;
+        category?: unknown;
+        circlecode?: unknown;
+        circle?: unknown;
         consumerId?: unknown;
+        number?: unknown;
+        amount?: unknown;
       };
-      const billerId = typeof body.billerId === 'string' ? body.billerId.trim() : '';
-      const consumerId = typeof body.consumerId === 'string' ? body.consumerId.trim() : '';
+      const billerId = asTrimmedString(body.billerId || body.operatorcode, 60);
+      const consumerId = asTrimmedString(body.consumerId || body.number, 32);
+      const amount = Math.round(Number(body.amount) * 100) / 100;
 
-      if (!billerId) {
-        res.status(400).json({ error: 'Missing Bharat Connect biller ID.' });
-        return;
-      }
-
-      let biller = getCachedLiveBiller(billerId);
-      if (!biller) {
-        try {
-          const lookedUp = await queryLiveBharatConnectRegistry({ cfg, billerId });
-          biller =
-            lookedUp.find((b) => b.id === billerId || b.bbpsBillerId === billerId) || null;
-        } catch {
-          res.status(502).json({
-            error: 'Could not verify biller against the live Bharat Connect registry.',
-          });
-          return;
-        }
-      }
-
-      if (!biller) {
-        res.status(404).json({
-          error: 'Selected biller was not found in the live Bharat Connect registry.',
-        });
-        return;
-      }
-
-      if (!validateConsumerIdSafe(consumerId, biller.idPattern)) {
+      if (!billerId || !consumerId) {
         res.status(400).json({
-          error: `Invalid ${biller.idLabel}. Expected format: ${biller.idHint}.`,
+          error: 'Missing operator/biller code or customer number.',
         });
         return;
       }
 
-      try {
-        const target = buildBbpsEndpointUrl(cfg.safeBaseUrl, '/bills/fetch');
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        const upstream = await fetch(target.toString(), {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.apiKey}`,
-            'X-BBPS-Agent-Id': cfg.agentId,
-          },
-          body: JSON.stringify({
-            billerId: biller.bbpsBillerId,
-            consumerId,
-          }),
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({
+          error:
+            'GK Multi Recharge executes direct recharges/payments and does not provide a separate bill-fetch endpoint. Please supply a positive amount.',
         });
-        clearTimeout(timer);
-
-        if (!upstream.ok) {
-          res.status(502).json({
-            error: 'Live Bharat Connect biller rejected the bill fetch request.',
-          });
-          return;
-        }
-
-        const data = (await upstream.json()) as {
-          customerName?: string;
-          billNumber?: string;
-          billPeriod?: string;
-          billDate?: string;
-          dueDate?: string;
-          amount?: number;
-          lateFee?: number;
-        };
-
-        const amount = Number(data.amount);
-        if (!Number.isFinite(amount) || amount < 0) {
-          res.status(502).json({
-            error: 'Live Bharat Connect API returned an invalid bill amount.',
-          });
-          return;
-        }
-        const lateFee = Number(data.lateFee) || 0;
-        const totalPayable = Math.round((amount + lateFee) * 100) / 100;
-        const fetchRefId = makeReferenceId('BBPSF');
-        const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-        const billPayload = {
-          mode: 'live' as const,
-          fetchRefId,
-          billerId: biller.id,
-          bbpsBillerId: biller.bbpsBillerId,
-          billerName: biller.name,
-          category: biller.category,
-          consumerId,
-          customerName: data.customerName || 'Registered Consumer',
-          billNumber: data.billNumber || `INV-${fetchRefId.slice(-6)}`,
-          billPeriod: data.billPeriod || 'Current Cycle',
-          billDate: data.billDate || new Date().toISOString(),
-          dueDate: data.dueDate || new Date(Date.now() + 7 * 86400000).toISOString(),
-          amount,
-          lateFee,
-          totalPayable,
-          expiresAt,
-          uid: req.user?.uid || '',
-        };
-
-        const fetchToken = signBbpsQuote(billPayload);
-        res.json({ ...billPayload, fetchToken });
-      } catch {
-        res.status(502).json({ error: 'Could not reach live Bharat Connect API right now.' });
+        return;
       }
+
+      const fetchRefId = makeReferenceId('GKF');
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const operatorcode = resolveGkOperatorCode(
+        asTrimmedString(body.operatorcode || body.billerId, 40)
+      );
+      const circlecode = resolveGkCircleCode(
+        asTrimmedString(body.circlecode || body.circle, 40) || 'All India'
+      );
+      const rawCategory = asTrimmedString(body.category, 32);
+      const category = ALL_CATEGORIES.includes(rawCategory as UtilityCategoryId)
+        ? (rawCategory as UtilityCategoryId)
+        : 'electricity';
+
+      const billPayload = {
+        mode: 'live' as const,
+        fetchRefId,
+        billerId,
+        bbpsBillerId: operatorcode,
+        billerName: asTrimmedString(body.billerName, 80) || operatorcode,
+        category,
+        consumerId,
+        circlecode,
+        customerName: 'Registered Consumer',
+        billNumber: `ORD-${fetchRefId.slice(-6)}`,
+        billPeriod: 'Direct Recharge',
+        billDate: new Date().toISOString(),
+        dueDate: new Date(Date.now() + 7 * 86400000).toISOString(),
+        amount,
+        lateFee: 0,
+        totalPayable: amount,
+        expiresAt,
+        uid: req.user?.uid || '',
+      };
+
+      const fetchToken = signBbpsQuote(billPayload);
+      res.json({ ...billPayload, fetchToken });
     }
   );
 
@@ -2317,84 +2600,112 @@ async function startServer() {
     '/api/bbps/pay-bill',
     requireFirebaseAuth,
     async (req: AuthedRequest, res: Response) => {
-      const cfg = getBbpsConfig();
-      if (!cfg.configured || !cfg.safeBaseUrl) {
+      const cfg = getGkApiConfig();
+      if (!cfg.configured) {
         res.status(503).json({
           code: 'BBPS_REGISTRY_NOT_CONFIGURED',
           mode: 'unconfigured',
           liveRequired: true,
-          requiredSecrets: [...REQUIRED_BBPS_SECRETS],
+          requiredSecrets: [...REQUIRED_GK_SECRETS],
           error:
-            'Real-time Bharat Connect (BBPS) API credentials are required to settle bills.',
+            'GK Multi Recharge API credentials are required. Add GK_API_USERNAME and GK_API_PASSWORD in environment variables.',
         });
         return;
       }
 
-      const body = (req.body || {}) as { fetchToken?: unknown };
-      const fetchToken = typeof body.fetchToken === 'string' ? body.fetchToken.trim() : '';
-      const quote = verifyBbpsQuote(fetchToken);
-      if (!quote || quote.uid !== req.user?.uid) {
+      const body = (req.body || {}) as {
+        fetchToken?: unknown;
+        circlecode?: unknown;
+        circle?: unknown;
+        operatorcode?: unknown;
+        operator?: unknown;
+        billerId?: unknown;
+        billerName?: unknown;
+        number?: unknown;
+        consumerId?: unknown;
+        mobileNumber?: unknown;
+        amount?: unknown;
+        orderid?: unknown;
+        referenceId?: unknown;
+      };
+
+      let quote: Record<string, unknown> | null = null;
+      const fetchToken = asTrimmedString(body.fetchToken, 4096);
+      if (fetchToken) {
+        quote = verifyBbpsQuote(fetchToken);
+        if (!quote || quote.uid !== req.user?.uid) {
+          res.status(400).json({
+            error: 'Bill quote expired or invalid. Please re-submit the payment.',
+          });
+          return;
+        }
+      }
+
+      const circlecode = resolveGkCircleCode(
+        asTrimmedString(
+          body.circlecode || body.circle || (quote ? quote.circlecode : ''),
+          60
+        ) || 'All India'
+      );
+      const operatorcode = resolveGkOperatorCode(
+        asTrimmedString(
+          body.operatorcode ||
+            body.operator ||
+            body.billerId ||
+            (quote ? quote.bbpsBillerId : ''),
+          60
+        )
+      );
+      const number = asTrimmedString(
+        body.number || body.consumerId || body.mobileNumber || (quote ? quote.consumerId : ''),
+        32
+      );
+      const amount = Math.round(
+        Number(quote ? quote.totalPayable : body.amount) * 100
+      ) / 100;
+      const orderid = sanitizeRecordId(body.orderid || body.referenceId, 'GKP');
+
+      if (!operatorcode || !number || !Number.isFinite(amount) || amount <= 0) {
         res.status(400).json({
-          error: 'Bill quote expired or invalid. Please re-fetch the bill.',
+          error:
+            'Missing required parameters: operatorcode, number/consumerId, and a positive amount.',
         });
         return;
       }
 
-      const bbpsRefId = makeReferenceId('BBPS');
-      const approvalRef = `NPCI${crypto.randomInt(10000000, 99999999)}`;
+      const result = await sendGkRechargeRequest({
+        circlecode,
+        operatorcode,
+        number,
+        amount,
+        orderid,
+      });
 
-      try {
-        const target = buildBbpsEndpointUrl(cfg.safeBaseUrl, '/bills/pay');
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
-        const upstream = await fetch(target.toString(), {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.apiKey}`,
-            'X-BBPS-Agent-Id': cfg.agentId,
-          },
-          body: JSON.stringify({
-            fetchRefId: quote.fetchRefId,
-            billerId: quote.bbpsBillerId,
-            consumerId: quote.consumerId,
-            amount: quote.totalPayable,
-            billNumber: quote.billNumber,
-          }),
-        });
-        clearTimeout(timer);
+      const mappedStatus: 'Completed' | 'Pending' | 'Failed' =
+        result.status === 'success'
+          ? 'Completed'
+          : result.status === 'pending'
+            ? 'Pending'
+            : 'Failed';
 
-        const data = (await upstream.json()) as {
-          status?: 'Completed' | 'Pending' | 'Failed';
-          refId?: string;
-          approvalRef?: string;
-          message?: string;
-        };
-
-        res.json({
-          status: data.status || (upstream.ok ? 'Completed' : 'Failed'),
-          mode: 'live',
-          bbpsRefId: data.refId || bbpsRefId,
-          fetchRefId: String(quote.fetchRefId),
-          approvalRef: data.approvalRef || approvalRef,
-          billerName: String(quote.billerName),
-          bbpsBillerId: String(quote.bbpsBillerId),
-          consumerId: String(quote.consumerId),
-          billNumber: String(quote.billNumber),
-          dueDate: String(quote.dueDate),
-          amount: Number(quote.totalPayable),
-          message:
-            data.message ||
-            (upstream.ok
-              ? 'Bill paid successfully via Bharat Connect.'
-              : 'Bill payment failed at the biller end.'),
-          processedAt: new Date().toISOString(),
-        });
-      } catch {
-        res.status(502).json({ error: 'Unable to complete live Bharat Connect payment.' });
-      }
+      res.status(200).json({
+        status: mappedStatus,
+        mode: 'live',
+        transactionId: result.transactionId,
+        orderId: result.orderId,
+        bbpsRefId: result.transactionId,
+        fetchRefId: quote ? String(quote.fetchRefId) : orderid,
+        approvalRef: result.operatorRefId || result.transactionId,
+        billerName: asTrimmedString(body.billerName || (quote ? quote.billerName : ''), 80) || operatorcode,
+        bbpsBillerId: operatorcode,
+        consumerId: number,
+        billNumber: quote ? String(quote.billNumber) : `ORD-${orderid.slice(-6)}`,
+        dueDate: quote ? String(quote.dueDate) : new Date().toISOString(),
+        amount,
+        message: result.message,
+        errorCode: result.errorCode,
+        processedAt: new Date().toISOString(),
+      });
     }
   );
 
@@ -2637,7 +2948,6 @@ async function startServer() {
   }
 
   const roleUsersMap = new Map<string, RoleUserRecord>();
-  const distributorDownlines = new Map<string, RetailerDownlineItem[]>();
   const floatAllocations: FloatAllocationRecord[] = [];
   const commissionsStore: CommissionRecordItem[] = [];
   const systemAuditLogs: SystemAuditLogItem[] = [];
@@ -5222,17 +5532,6 @@ async function startServer() {
 
   const rechargeJobsStore = new Map<string, RechargeJobRecord>();
 
-  function getRechargeGatewayConfig() {
-    const rawBaseUrl = process.env.RECHARGE_API_BASE_URL?.trim() || '';
-    const apiKey = process.env.RECHARGE_API_KEY?.trim() || '';
-    const safeBaseUrl = rawBaseUrl ? isSafeExternalHttpsUrl(rawBaseUrl) : null;
-    return {
-      configured: Boolean(safeBaseUrl && apiKey),
-      safeBaseUrl,
-      apiKey,
-    };
-  }
-
   function syncRechargeJobToTables(job: RechargeJobRecord): void {
     const tableRow: ServerTransactionRecord = {
       id: job.referenceId,
@@ -5350,54 +5649,14 @@ async function startServer() {
       return { transitioned: false, job };
     }
 
-    const gw = getRechargeGatewayConfig();
-    let nextStatus: 'Success' | 'Failed' = resolvePendingOutcomeLocally(job);
+    const nextStatus: 'Success' | 'Failed' = resolvePendingOutcomeLocally(job);
     let operatorRefId = job.operatorRefId;
-    let reasonNote =
+    const reasonNote =
       nextStatus === 'Success'
         ? `${job.circle} · ${job.planLabel} · Confirmed after 24h check`
         : 'Failed after 24h re-evaluation · Wallet refunded';
 
-    if (gw.configured && gw.safeBaseUrl) {
-      try {
-        const statusUrl = new URL('/recharges/status', gw.safeBaseUrl);
-        statusUrl.searchParams.set('refId', job.referenceId);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        const upstream = await fetch(statusUrl.toString(), {
-          method: 'GET',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            Authorization: `Bearer ${gw.apiKey}`,
-            Accept: 'application/json',
-          },
-        });
-        clearTimeout(timer);
-        if (upstream.ok) {
-          const payload = (await upstream.json().catch(() => ({}))) as {
-            status?: string;
-            operatorRefId?: string;
-            message?: string;
-          };
-          const normalized = String(payload.status || '').toLowerCase();
-          if (normalized === 'success' || normalized === 'completed') {
-            nextStatus = 'Success';
-            operatorRefId = payload.operatorRefId || makeReferenceId('OPR');
-            reasonNote = payload.message || `${job.circle} · ${job.planLabel} · Confirmed after 24h check`;
-          } else {
-            // Still unresolved or failed after 24h SLA -> transition to Failed & refund
-            nextStatus = 'Failed';
-            reasonNote = payload.message || 'Failed after 24h re-evaluation · Wallet refunded';
-          }
-        } else {
-          nextStatus = 'Failed';
-        }
-      } catch {
-        // Upstream still unreachable after 24 hours -> transition to Failed & refund
-        nextStatus = 'Failed';
-      }
-    } else if (nextStatus === 'Success' && !operatorRefId) {
+    if (nextStatus === 'Success' && !operatorRefId) {
       operatorRefId = makeReferenceId('OPR');
     }
 
@@ -5450,11 +5709,11 @@ async function startServer() {
 
     const amount = Math.round(Number(body.amount) * 100) / 100;
     const walletBalance = Math.round(Number(body.walletBalance) * 100) / 100;
-    const mobileNumber = asTrimmedString(body.mobileNumber, 24);
-    const operator = asTrimmedString(body.operator, 60);
-    const circle = asTrimmedString(body.circle, 60) || 'All India';
+    const mobileNumber = asTrimmedString(body.number || body.mobileNumber, 24);
+    const operator = asTrimmedString(body.operatorcode || body.operator, 60);
+    const circle = asTrimmedString(body.circlecode || body.circle, 60) || 'All India';
     const planLabel = asTrimmedString(body.planLabel, 100) || 'Prepaid Plan';
-    const referenceId = sanitizeRecordId(body.referenceId, 'RCH');
+    const referenceId = sanitizeRecordId(body.orderid || body.referenceId, 'RCH');
     const walletDebited = body.walletDebited === true;
     const simulateTechnicalError = body.simulateTechnicalError === true;
 
@@ -5490,6 +5749,8 @@ async function startServer() {
       syncRechargeJobToTables(failedJob);
       res.status(200).json({
         status: 'Failed',
+        transactionId: referenceId,
+        orderId: referenceId,
         reason: 'INSUFFICIENT_BALANCE',
         message: 'Insufficient wallet balance. Recharge marked as Failed.',
         transaction: failedJob,
@@ -5497,78 +5758,48 @@ async function startServer() {
       return;
     }
 
-    // STEP 2: Sufficient balance -> proceed with recharge execution
-    const gw = getRechargeGatewayConfig();
-    let finalStatus: 'Success' | 'Pending' = 'Success';
+    // STEP 2: Sufficient balance -> execute recharge via GK Multi Recharge API
+    const gkCfg = getGkApiConfig();
+    let finalStatus: 'Success' | 'Pending' | 'Failed' = 'Success';
     let operatorRefId: string | undefined;
     let technicalErrorCode: string | undefined;
     let technicalErrorMessage: string | undefined;
+    let responseMessage = `${operator} recharge succeeded.`;
 
     if (simulateTechnicalError) {
       finalStatus = 'Pending';
       technicalErrorCode = 'OPERATOR_GATEWAY_TIMEOUT';
       technicalErrorMessage =
         'A technical error occurred while contacting the telecom operator. Status set to Pending and will be re-evaluated after 24 hours.';
-    } else if (gw.configured && gw.safeBaseUrl) {
-      try {
-        const target = new URL('/recharges/execute', gw.safeBaseUrl);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
-        const upstream = await fetch(target.toString(), {
-          method: 'POST',
-          redirect: 'error',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${gw.apiKey}`,
-          },
-          body: JSON.stringify({
-            referenceId,
-            mobileNumber,
-            operator,
-            circle,
-            planLabel,
-            amount,
-          }),
-        });
-        clearTimeout(timer);
+      responseMessage = technicalErrorMessage;
+    } else if (gkCfg.configured) {
+      const gkResult = await sendGkRechargeRequest({
+        circlecode: circle,
+        operatorcode: operator,
+        number: mobileNumber,
+        amount,
+        orderid: referenceId,
+      });
 
-        if (!upstream.ok) {
-          finalStatus = 'Pending';
-          technicalErrorCode = upstream.status >= 500 ? 'UPSTREAM_5XX' : 'GATEWAY_ERROR';
-          technicalErrorMessage =
-            'Operator gateway returned a technical error. Status set to Pending for 24-hour re-evaluation.';
-        } else {
-          const data = (await upstream.json().catch(() => ({}))) as {
-            status?: string;
-            operatorRefId?: string;
-            message?: string;
-          };
-          const normalized = String(data.status || 'success').toLowerCase();
-          if (normalized === 'pending' || normalized === 'processing') {
-            finalStatus = 'Pending';
-            technicalErrorCode = 'OPERATOR_ACK_DELAY';
-            technicalErrorMessage =
-              data.message ||
-              'Operator confirmation pending. Will be re-evaluated automatically after 24 hours.';
-          } else if (normalized === 'failed' || normalized === 'error') {
-            finalStatus = 'Pending';
-            technicalErrorCode = 'OPERATOR_TECHNICAL_ERROR';
-            technicalErrorMessage =
-              data.message ||
-              'A technical error occurred at the operator. Status set to Pending for 24-hour re-evaluation.';
-          } else {
-            finalStatus = 'Success';
-            operatorRefId = data.operatorRefId || makeReferenceId('OPR');
-          }
-        }
-      } catch {
+      if (gkResult.status === 'success') {
+        finalStatus = 'Success';
+        operatorRefId = gkResult.operatorRefId || gkResult.transactionId;
+        responseMessage = gkResult.message;
+      } else if (gkResult.status === 'pending') {
         finalStatus = 'Pending';
-        technicalErrorCode = 'OPERATOR_UNREACHABLE';
-        technicalErrorMessage =
-          'Network or timeout technical error during recharge. Status set to Pending and will re-evaluate in 24 hours.';
+        operatorRefId = gkResult.operatorRefId || gkResult.transactionId;
+        technicalErrorCode = gkResult.errorCode || 'OPERATOR_ACK_DELAY';
+        technicalErrorMessage = gkResult.message;
+        responseMessage = gkResult.message;
+      } else {
+        finalStatus = 'Failed';
+        operatorRefId = gkResult.operatorRefId || gkResult.transactionId;
+        technicalErrorCode = gkResult.errorCode || 'OPERATOR_FAILED';
+        technicalErrorMessage = gkResult.message;
+        responseMessage = gkResult.message;
       }
     } else {
+      // Fallback when GK_API_USERNAME / GK_API_PASSWORD are not yet configured in environment.
       finalStatus = 'Success';
       operatorRefId = makeReferenceId('OPR');
     }
@@ -5578,7 +5809,9 @@ async function startServer() {
     const subtitle =
       finalStatus === 'Pending'
         ? 'Pending · Technical error · Re-evaluates in 24h'
-        : `${circle} · ${planLabel}`;
+        : finalStatus === 'Failed'
+          ? `Failed · ${technicalErrorMessage || 'Recharge failed'}`
+          : `${circle} · ${planLabel}`;
 
     const job: RechargeJobRecord = {
       referenceId,
@@ -5593,7 +5826,7 @@ async function startServer() {
       status: finalStatus,
       subtitle: subtitle.slice(0, 140),
       walletBalanceChecked: walletBalance,
-      walletDebited,
+      walletDebited: finalStatus === 'Failed' ? false : walletDebited,
       refunded: false,
       technicalErrorCode,
       technicalErrorMessage,
@@ -5607,10 +5840,9 @@ async function startServer() {
 
     res.status(200).json({
       status: finalStatus,
-      message:
-        finalStatus === 'Pending'
-          ? technicalErrorMessage
-          : `${operator} recharge succeeded.`,
+      transactionId: operatorRefId || referenceId,
+      orderId: referenceId,
+      message: responseMessage,
       reevaluationWindowMs: RECHARGE_REEVALUATION_WINDOW_MS,
       transaction: job,
     });

@@ -2,7 +2,7 @@
   "id": "/",
   "name": "U2Pay — Wallet-Only Digital Payments",
   "short_name": "U2Pay",
-  "description": "Sleek closed-loop wallet-only mobile payments app for instant transfers, recharges, and bills.",
+  "description": "Sleek closed-loop wallet-only mobile payments app for instant transfers, recharges, bills, travel, and fee payments.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

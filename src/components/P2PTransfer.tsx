@@ -724,9 +724,6 @@ export function P2PTransfer({
         })
       : '';
 
-  const isExternalUpiMode =
-    !resolvedProfile && (Boolean(externalUpiRecipient) || Boolean(liveUpiTarget));
-
   return (
     <>
       <SheetContainer

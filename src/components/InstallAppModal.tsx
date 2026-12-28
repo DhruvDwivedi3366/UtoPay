@@ -3,10 +3,6 @@ import {
   Check,
   Copy,
   Download,
-  ExternalLink,
-  Laptop,
-  QrCode,
-  Share2,
   Smartphone,
 } from 'lucide-react';
 import QRCode from 'qrcode';

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import type { UserRole } from '../types/wallet';
+import { PWAInstallBanner } from './PWAInstallBanner';
 
 interface AuthGateProps {
   onRoleSelectedAndSignedIn: (role: UserRole) => Promise<void> | void;
@@ -302,6 +303,11 @@ export function AuthGate({ onRoleSelectedAndSignedIn, onAuthFlowChange }: AuthGa
             <ShieldCheck className="w-3 h-3 text-emerald-400" />
             <span>Secure Portal</span>
           </div>
+        </div>
+
+        {/* PWA In-App Install Prompt Banner */}
+        <div className="-mx-4">
+          <PWAInstallBanner />
         </div>
 
         {/* Role Selection Screen Content */}

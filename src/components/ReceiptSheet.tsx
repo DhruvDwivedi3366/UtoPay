@@ -37,7 +37,6 @@ export function ReceiptSheet({
   const isRequest = receipt.direction === 'info';
   const isPending = receipt.status === 'Pending';
   const isFailed = receipt.status === 'Failed';
-  const isSuccess = receipt.status === 'Success' || receipt.status === 'Completed';
 
   const statusColor = isFailed
     ? 'text-rose-600 dark:text-rose-300'

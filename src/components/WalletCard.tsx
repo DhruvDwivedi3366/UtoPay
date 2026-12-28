@@ -19,6 +19,8 @@ interface WalletCardProps {
 }
 
 const REVEAL_DURATION_MS = 5000;
+const COUNT_UP_REVEAL_MS = 700;
+const COUNT_UP_UPDATE_MS = 600;
 
 export function WalletCard({
   balance,
@@ -37,8 +39,14 @@ export function WalletCard({
   const currencyList: CurrencyCode[] = ['INR', 'USD', 'EUR'];
   const [revealCycle, setRevealCycle] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(5);
+  const [displayedBalance, setDisplayedBalance] = useState(0);
   const hideTimerRef = useRef<number | null>(null);
   const tickTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const displayedValueRef = useRef(0);
+  const wasHiddenRef = useRef(isBalanceHidden);
+  const wasConvertingRef = useRef(isConvertingCurrency);
+  const prevCurrencyRef = useRef(currency.code);
 
   const clearTimers = () => {
     if (hideTimerRef.current !== null) {
@@ -72,6 +80,76 @@ export function WalletCard({
     // Intentionally keyed on isBalanceHidden so toggling resets the 5s timer cleanly
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isBalanceHidden]);
+
+  useEffect(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    if (isBalanceHidden || isConvertingCurrency) {
+      wasHiddenRef.current = isBalanceHidden;
+      wasConvertingRef.current = isConvertingCurrency;
+      displayedValueRef.current = 0;
+      setDisplayedBalance(0);
+      return;
+    }
+
+    const shouldStartFromZero =
+      wasHiddenRef.current ||
+      wasConvertingRef.current ||
+      prevCurrencyRef.current !== currency.code;
+    const startValue = shouldStartFromZero ? 0 : displayedValueRef.current;
+
+    wasHiddenRef.current = false;
+    wasConvertingRef.current = false;
+    prevCurrencyRef.current = currency.code;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (
+      prefersReducedMotion ||
+      !Number.isFinite(balance) ||
+      Math.abs(balance - startValue) < 0.005
+    ) {
+      displayedValueRef.current = balance;
+      setDisplayedBalance(balance);
+      return;
+    }
+
+    const durationMs = shouldStartFromZero ? COUNT_UP_REVEAL_MS : COUNT_UP_UPDATE_MS;
+    const startTime = performance.now();
+    const delta = balance - startValue;
+
+    const tick = (now: number) => {
+      const progress = Math.min((now - startTime) / durationMs, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const next = progress >= 1 ? balance : startValue + delta * eased;
+
+      displayedValueRef.current = next;
+      setDisplayedBalance(next);
+
+      if (progress < 1) {
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+
+    displayedValueRef.current = startValue;
+    setDisplayedBalance(startValue);
+    rafRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [balance, isBalanceHidden, isConvertingCurrency, currency.code]);
 
   return (
     <section
@@ -144,7 +222,7 @@ export function WalletCard({
                   ? `${currency.symbol} ••••••`
                   : isConvertingCurrency
                     ? `${currency.symbol} •••`
-                    : formatMoney(balance, currency)}
+                    : formatMoney(displayedBalance, currency)}
               </p>
             </div>
             {!isBalanceHidden &&

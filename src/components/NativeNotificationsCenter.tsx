@@ -1,17 +1,10 @@
-import { useEffect, useState } from 'react';
 import {
-  AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
   Bell,
-  CheckCircle2,
-  Clock,
-  Smartphone,
   Trash2,
-  X,
-  Zap,
 } from 'lucide-react';
-import type { CurrencyConfig, ReceiptRecord } from '../types/wallet';
+import type { CurrencyConfig } from '../types/wallet';
 import { formatMoney, formatRelativeDate } from '../utils/format';
 import { SheetContainer } from './SheetContainer';
 

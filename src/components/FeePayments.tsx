@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   Building,
-  CalendarClock,
   ChevronRight,
   GraduationCap,
   Landmark,
@@ -14,7 +13,6 @@ import type {
   FeeInstitution,
 } from '../types/wallet';
 import { formatMoney } from '../utils/format';
-import { AmcUserCard } from './AmcUserCard';
 import { SheetContainer } from './SheetContainer';
 
 interface FeePaymentsProps {

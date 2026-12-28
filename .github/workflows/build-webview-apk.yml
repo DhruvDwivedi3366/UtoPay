@@ -1,0 +1,58 @@
+name: Build U2Pay Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-webview-app/**'
+      - '.github/workflows/build-webview-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK licenses are accepted
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Build debug APK
+        working-directory: android-webview-app
+        run: gradle assembleDebug --stacktrace
+
+      - name: Verify APK output
+        run: |
+          APK_PATH="android-webview-app/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "APK was not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload U2Pay APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: U2Pay-Android-APK
+          path: android-webview-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
